@@ -7,7 +7,7 @@
 ![Precision](https://img.shields.io/badge/Precision-Float32-blueviolet)
 ![SIMD](https://img.shields.io/badge/SIMD-SSE_%7C_AVX_%7C_FMA-007EC6)
 ![Dependencies](https://img.shields.io/badge/Dependencies-None-teal)
-![Tests](https://img.shields.io/badge/FPCUnit-118_tests-brightgreen)
+![Tests](https://img.shields.io/badge/FPCUnit-132_tests-brightgreen)
 
 **vsmath** is a SIMD matrix and vector math library for Free Pascal
 (`{$mode objfpc}`) that targets **32-bit single precision (Float32)**. It is
@@ -16,7 +16,7 @@ precision end to end (no double round trips), widths and strides are byte
 counts, and every routine is inline x86 assembler behind a small Pascal API.
 
 All 44 units compile on `x86_64-linux` (`fpmake compile`); the SSE and AVX 
-kernels are covered by a 118 test fpcunit suite, all green and heap-leak clean, 
+kernels are covered by a 132 test fpcunit suite, all green and heap-leak clean, 
 including guard-page checks for the matrix-vector, transposed matrix-vector, rank-1 
 and copy families. The public entry points in `MatrixASMDispatchSingle` take any 
 width, height and stride - no parity or alignment argument ever reaches the caller. 
@@ -47,6 +47,7 @@ vsmath/
     TestVsMathAVX.pas        fpcunit test case (x86_64 AVX kernels)
     TestVsMathDispatch.pas   fpcunit test case (CPU level dispatch, all levels)
     TestVsMathGuard.pas      guard page harness: buffers flush against PROT_NONE
+    TestVsMathFFT.pas        fpcunit test case (AVX FFT, against a DFT reference)
     GuardPage.pas            the mmap/mprotect helper that harness uses
     testrunner.pas           console test runner
     run_tests.sh             build + run the suite (heaptrc enabled)
@@ -140,7 +141,8 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 | dot product | `ASMMatrixVectorMultOperationsSinglex64` | yes | yes |
 | const helpers | `MatrixConstSingle` | yes | yes |
 | abs, rotations | `ASMMatrixAbsOperationsSinglex64`, `ASMMatrixRotationsSinglex64` | yes | yes |
-| sqrt, sum, cumsum/diff, norm, convolve, distance, mult, move, FFT | `ASM*Singlex64` | yes | convolve yes, rest no |
+| sqrt, sum, cumsum/diff, norm, convolve, distance, mult, move | `ASM*Singlex64` | yes | convolve yes, rest no |
+| FFT (radix-2, power-of-two sizes) | `AVXFFT` | yes | yes (`tests/TestVsMathFFT.pas`, against a DFT reference) |
 | transpose | `ASMMatrixTransposeOperationsSinglex64` | yes | yes (8 entry points, inplace) |
 | AVX abs / add / sub / scale / add-scale / elementwise mult+div / sqrt | `AVX*Singlex64` | yes | yes |
 | AVX sum-column, mean-row, variance-row, norm2, min/max | `AVX*Singlex64` | yes | yes |
@@ -157,7 +159,7 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 ## Tests
 
 ```bash
-./tests/run_tests.sh              # build + run: 118 tests (23 SSE + 43 AVX/SSE + 30 dispatch + 22 guard page)
+./tests/run_tests.sh              # build + run: 132 tests (23 SSE + 43 AVX/SSE + 30 dispatch + 29 guard page + 7 FFT)
 fpc fpmake.pp && ./fpmake compile # packaging build: all 44 units
 ```
 
@@ -168,7 +170,15 @@ fpc fpmake.pp && ./fpmake compile # packaging build: all 44 units
   exact square roots), so a pass means the kernel computes the same values, not
   merely "close enough".
 - The AVX tests live in `tests/TestVsMathAVX.pas` and skip themselves with
-  `Ignore()` on a CPU without AVX (they are raw AVX code, they would fault).
+  `Ignore()` on a CPU without AVX (they are raw AVX code, they would fault);
+  `tests/TestVsMathFFT.pas` does the same for `AVX_FFT_Execute`.
+- The FFT is compared against a naive `O(N^2)` DFT for every power-of-two size
+  from 2 to 32, for one batched call, and on a shifted impulse whose imaginary
+  bins a butterfly pass that drops the imaginary half of the data would return
+  as zero.
+- The guard page harness covers the matrix-vector, transposed matrix-vector,
+  sum, mean, normalize, rank-1 and copy families, and includes negative controls
+  that prove a one-element overrun is actually reported.
 - Over-reads and over-writes are caught by a poisoned pad behind the live data
   (`cPoison`): a kernel that leaves its buffers pays for it with a wrong result
   instead of silently reading zeros. The pad is checked after every call.

@@ -75,9 +75,22 @@ type
     procedure CallDispatchNormalizeRow(Src, Dest: PSingle; W, H: NativeInt);
     procedure CallDispatchNormalizeColumn(Src, Dest: PSingle; W, H: NativeInt);
 
+    { Copy probes. Src and Dest are both tight Width x Height matrices. }
+    procedure CallSSECopy(Src, Dest: PSingle; W, H: NativeInt);
+    procedure CallAVXCopy(Src, Dest: PSingle; W, H: NativeInt);
+    procedure CallDispatchCopy(Src, Dest: PSingle; W, H: NativeInt);
+
+    { Rank-1 probes, A = A + alpha * X * Y^T: A is Width x Height, X holds Height
+      elements (one per row) and Y holds Width elements (one per column). }
+    procedure CallSSERank1(A, X, Y: PSingle; W, H: NativeInt);
+    procedure CallAVXRank1(A, X, Y: PSingle; W, H: NativeInt);
+    procedure CallDispatchRank1(A, X, Y: PSingle; W, H: NativeInt);
+
     { Negative controls for the reduction harness. }
     procedure CallSumReadPastRow(Src, Dest: PSingle; W, H: NativeInt);
     procedure CallSumWritePastDest(Src, Dest: PSingle; W, H: NativeInt);
+    procedure CallCopyWritePastDest(Src, Dest: PSingle; W, H: NativeInt);
+    procedure CallRank1WritePastA(A, X, Y: PSingle; W, H: NativeInt);
 
     { Every (width, height) pair has to come back gvOk. }
     procedure AssertGuarded(const AName: string; ACall: TGuardCall;
@@ -89,6 +102,12 @@ type
     { The same for a normalize probe. }
     procedure AssertNormGuarded(const AName: string; ACall: TGuardNormCall;
       const AWidths, AHeights: array of NativeInt; AKind: TGuardNormKind);
+    { The same for a copy probe. }
+    procedure AssertCopyGuarded(const AName: string; ACall: TGuardCopyCall;
+      const AWidths, AHeights: array of NativeInt);
+    { The same for a rank-1 probe. }
+    procedure AssertRank1Guarded(const AName: string; ACall: TGuardRank1Call;
+      const AWidths, AHeights: array of NativeInt);
     { The same for a transposed product probe. }
     procedure AssertTGuarded(const AName: string; ACall: TGuardCallT;
       const AWidths, AHeights: array of NativeInt;
@@ -119,6 +138,13 @@ type
     procedure TestAVXNormalizeNoOverRead;
     procedure TestDispatchNormalizeNoOverRead;
     procedure TestHarnessDetectsReduceOverrun;
+    procedure TestSSECopyNoOverRun;
+    procedure TestAVXCopyNoOverRun;
+    procedure TestDispatchCopyNoOverRun;
+    procedure TestSSERank1NoOverRun;
+    procedure TestAVXRank1NoOverRun;
+    procedure TestDispatchRank1NoOverRun;
+    procedure TestHarnessDetectsCopyAndRank1Overrun;
   end;
 
 {$ENDIF}
@@ -140,7 +166,9 @@ uses
   AVXMatrixMeanOperationsSinglex64,
   ASMMatrixMeanOperationsSinglex64,
   AVXMatrixNormOperationsSinglex64,
-  ASMMatrixNormOperationsSinglex64;
+  ASMMatrixNormOperationsSinglex64,
+  AVXMoveOperationsSinglex64,
+  ASMMoveOperationsSinglex64;
 
 function TvsmathGuardTests.AVXReady: Boolean;
 begin
@@ -371,6 +399,21 @@ procedure TvsmathGuardTests.CallSumWritePastDest(Src, Dest: PSingle; W, H: Nativ
 begin
   CallSSESumRow(Src, Dest, W, H);
   Dest[H] := 1.0;                        { one element past the destination }
+end;
+
+{ Negative controls for the copy and rank-1 harnesses: one element past the end
+  of the destination and of A. If these came back gvOk the harness would not be
+  watching the guard pages. }
+procedure TvsmathGuardTests.CallCopyWritePastDest(Src, Dest: PSingle; W, H: NativeInt);
+begin
+  CallSSECopy(Src, Dest, W, H);
+  Dest[W * H] := 1.0;
+end;
+
+procedure TvsmathGuardTests.CallRank1WritePastA(A, X, Y: PSingle; W, H: NativeInt);
+begin
+  CallSSERank1(A, X, Y, W, H);
+  A[W * H] := 1.0;
 end;
 
 function TvsmathGuardTests.VerdictOf(ACall: TGuardCall;
@@ -782,6 +825,162 @@ begin
     a write one element past that destination has to fault }
   AssertEquals('a write one element past the transposed dest was not detected',
     Ord(gvOutOfBounds), Ord(RunGuardedT(@CallWritePastDestT, 9, 5, 2.0, 1.0, Sig)));
+end;
+
+procedure TvsmathGuardTests.CallSSECopy(Src, Dest: PSingle; W, H: NativeInt);
+begin
+  ASMMatrixCopyUnAlignedEvenW(Dest, W * SizeOf(Single), Src, W * SizeOf(Single), W, H);
+end;
+
+procedure TvsmathGuardTests.CallAVXCopy(Src, Dest: PSingle; W, H: NativeInt);
+begin
+  AVXMatrixCopyUnAligned(Dest, W * SizeOf(Single), Src, W * SizeOf(Single), W, H);
+end;
+
+procedure TvsmathGuardTests.CallDispatchCopy(Src, Dest: PSingle; W, H: NativeInt);
+begin
+  MatrixCopy(Dest, W * SizeOf(Single), Src, W * SizeOf(Single), W, H);
+end;
+
+{ alpha = 1/2 keeps every product exact for the small integer test data. }
+const
+  cRank1Alpha = 0.5;
+
+procedure TvsmathGuardTests.CallSSERank1(A, X, Y: PSingle; W, H: NativeInt);
+begin
+  ASMRank1UpdateSeq(A, W * SizeOf(Single), W, H, X, Y,
+    SizeOf(Single), SizeOf(Single), cRank1Alpha);
+end;
+
+procedure TvsmathGuardTests.CallAVXRank1(A, X, Y: PSingle; W, H: NativeInt);
+begin
+  AVXRank1UpdateSeq(A, W * SizeOf(Single), W, H, X, Y,
+    SizeOf(Single), SizeOf(Single), cRank1Alpha);
+end;
+
+procedure TvsmathGuardTests.CallDispatchRank1(A, X, Y: PSingle; W, H: NativeInt);
+begin
+  MatrixRank1Update(A, W * SizeOf(Single), W, H, X, Y,
+    SizeOf(Single), SizeOf(Single), cRank1Alpha);
+end;
+
+procedure TvsmathGuardTests.AssertCopyGuarded(const AName: string;
+  ACall: TGuardCopyCall; const AWidths, AHeights: array of NativeInt);
+var
+  wi, hi: Integer;
+  Sig: cint;
+  Verdict: TGuardVerdict;
+begin
+  for wi := 0 to High(AWidths) do
+    for hi := 0 to High(AHeights) do
+    begin
+      Verdict := RunGuardedCopy(ACall, AWidths[wi], AHeights[hi], Sig);
+      if Verdict = gvHarnessError then
+      begin
+        Ignore('guard page harness unavailable: ' + IntToStr(Sig));
+        Exit;
+      end;
+      AssertTrue(Format('%s: width %d, height %d -> %s (signal %d)',
+        [AName, AWidths[wi], AHeights[hi], GuardVerdictName(Verdict), Sig]),
+        Verdict = gvOk);
+    end;
+end;
+
+procedure TvsmathGuardTests.AssertRank1Guarded(const AName: string;
+  ACall: TGuardRank1Call; const AWidths, AHeights: array of NativeInt);
+var
+  wi, hi: Integer;
+  Sig: cint;
+  Verdict: TGuardVerdict;
+begin
+  for wi := 0 to High(AWidths) do
+    for hi := 0 to High(AHeights) do
+    begin
+      Verdict := RunGuardedRank1(ACall, AWidths[wi], AHeights[hi], cRank1Alpha, Sig);
+      if Verdict = gvHarnessError then
+      begin
+        Ignore('guard page harness unavailable: ' + IntToStr(Sig));
+        Exit;
+      end;
+      AssertTrue(Format('%s: width %d, height %d -> %s (signal %d)',
+        [AName, AWidths[wi], AHeights[hi], GuardVerdictName(Verdict), Sig]),
+        Verdict = gvOk);
+    end;
+end;
+
+procedure TvsmathGuardTests.TestSSECopyNoOverRun;
+const
+  { the raw copy kernels take whole four element blocks - MatrixCopy hands them
+    width and not 3 and finishes the leftover columns itself - so the widths are
+    multiples of four here and the dispatch test below covers the rest }
+  cWidths: array[0..4] of NativeInt = (4, 8, 12, 16, 20);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  AssertCopyGuarded('ASMMatrixCopyUnAlignedEvenW', @CallSSECopy, cWidths, cHeights);
+end;
+
+procedure TvsmathGuardTests.TestAVXCopyNoOverRun;
+const
+  { same precondition as the SSE twin: whole four element blocks only }
+  cWidths: array[0..4] of NativeInt = (4, 8, 12, 16, 20);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  if not AVXReady then
+    Exit;
+  AssertCopyGuarded('AVXMatrixCopyUnAligned', @CallAVXCopy, cWidths, cHeights);
+end;
+
+procedure TvsmathGuardTests.TestDispatchCopyNoOverRun;
+const
+  cWidths: array[0..9] of NativeInt = (1, 2, 3, 4, 5, 7, 8, 9, 12, 17);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  AssertCopyGuarded('MatrixCopy', @CallDispatchCopy, cWidths, cHeights);
+end;
+
+procedure TvsmathGuardTests.TestSSERank1NoOverRun;
+const
+  { the row loop runs four elements at a time and closes the row with a scalar
+    tail, so widths that are not whole lanes matter; the heights exercise the
+    per-row X step }
+  cWidths: array[0..9] of NativeInt = (1, 2, 3, 4, 5, 7, 8, 9, 12, 17);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  AssertRank1Guarded('ASMRank1UpdateSeq', @CallSSERank1, cWidths, cHeights);
+end;
+
+procedure TvsmathGuardTests.TestAVXRank1NoOverRun;
+const
+  cWidths: array[0..9] of NativeInt = (1, 2, 3, 4, 5, 7, 8, 9, 12, 17);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  if not AVXReady then
+    Exit;
+  AssertRank1Guarded('AVXRank1UpdateSeq', @CallAVXRank1, cWidths, cHeights);
+end;
+
+procedure TvsmathGuardTests.TestHarnessDetectsCopyAndRank1Overrun;
+var
+  Sig: cint;
+begin
+  { a harness that never sees a fault would make the sweeps above meaningless }
+  AssertEquals('a copy writing one element past dest was not detected',
+    Ord(gvOutOfBounds), Ord(RunGuardedCopy(@CallCopyWritePastDest, 5, 3, Sig)));
+  AssertEquals('a rank-1 update writing one element past A was not detected',
+    Ord(gvOutOfBounds), Ord(RunGuardedRank1(@CallRank1WritePastA, 5, 3, cRank1Alpha, Sig)));
+  { and the reference probes have to be accepted, or the controls prove nothing }
+  AssertEquals('the reference copy was rejected by the harness',
+    Ord(gvOk), Ord(RunGuardedCopy(@CallSSECopy, 4, 1, Sig)));
+  AssertEquals('the reference rank-1 update was rejected by the harness',
+    Ord(gvOk), Ord(RunGuardedRank1(@CallSSERank1, 1, 1, cRank1Alpha, Sig)));
+end;
+
+procedure TvsmathGuardTests.TestDispatchRank1NoOverRun;
+const
+  cWidths: array[0..9] of NativeInt = (1, 2, 3, 4, 5, 7, 8, 9, 12, 17);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  AssertRank1Guarded('MatrixRank1Update', @CallDispatchRank1, cWidths, cHeights);
 end;
 
 {$ENDIF}

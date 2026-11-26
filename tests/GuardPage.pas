@@ -109,6 +109,32 @@ type
 function RunGuardedNormalize(ACall : TGuardNormCall; AWidth, AHeight : NativeInt;
   AKind : TGuardNormKind; out ASignal : cint) : TGuardVerdict;
 
+type
+  { A copy under test. ASrc and ADest are both full AWidth x AHeight matrices,
+    tightly packed, so the last element of each ends on the guard page. }
+  TGuardCopyCall = procedure(ASrc, ADest : PSingle;
+    AWidth, AHeight : NativeInt) of object;
+
+{ Runs a copy on two buffers that both end flush against a PROT_NONE page and
+  requires ADest to match ASrc exactly, element for element: a copy moves bits,
+  so there is no tolerance to spend. }
+function RunGuardedCopy(ACall : TGuardCopyCall; AWidth, AHeight : NativeInt;
+  out ASignal : cint) : TGuardVerdict;
+
+type
+  { A rank-1 update under test, A = A + alpha * X * Y^T: A is AHeight rows of
+    AWidth elements, X holds AHeight elements (one per row) and Y holds AWidth
+    elements (one per column). All three buffers end on a guard page. }
+  TGuardRank1Call = procedure(AA, AX, AY : PSingle;
+    AWidth, AHeight : NativeInt) of object;
+
+{ Runs a rank-1 update on three buffers that end flush against a PROT_NONE page
+  and compares A against A + alpha * X * Y^T. The test data keeps every product
+  exact in Single, so the comparison is exact whatever order the kernel adds the
+  terms in. }
+function RunGuardedRank1(ACall : TGuardRank1Call; AWidth, AHeight : NativeInt;
+  const AAlpha : Single; out ASignal : cint) : TGuardVerdict;
+
 {$ENDIF}
 
 implementation
@@ -739,6 +765,258 @@ begin
   finally
     fpmunmap(SrcMap, SrcSize);
     fpmunmap(DstMap, DstSize);
+  end;
+end;
+
+{$ENDIF}
+
+{$IFDEF UNIX}
+
+var
+  gCopyCall   : TGuardCopyCall;
+  gCopySrc    : PSingle;
+  gCopyDest   : PSingle;
+  gCopyWidth  : NativeInt;
+  gCopyHeight : NativeInt;
+
+procedure InvokeCopy;
+begin
+  gCopyCall(gCopySrc, gCopyDest, gCopyWidth, gCopyHeight);
+end;
+
+function CompareCopy(AWidth, AHeight : NativeInt;
+  ASrc, ADest : PSingle) : Boolean;
+var
+  x, y : NativeInt;
+begin
+  Result := True;
+  for y := 0 to AHeight - 1 do
+    for x := 0 to AWidth - 1 do
+      if ADest[y * AWidth + x] <> ASrc[y * AWidth + x] then
+        Result := False;
+end;
+
+function RunGuardedCopy(ACall : TGuardCopyCall; AWidth, AHeight : NativeInt;
+  out ASignal : cint) : TGuardVerdict;
+var
+  SrcMap, DstMap : Pointer;
+  SrcSize, DstSize : PtrUInt;
+  Src, Dst : PSingle;
+  pid : TPid;
+  st, rc : cint;
+  act : SigActionRec;
+  x, y : NativeInt;
+begin
+  ASignal := 0;
+  Result := gvHarnessError;
+  if (ACall = nil) or (AWidth <= 0) or (AHeight <= 0) then Exit;
+
+  if not MapFlush(AWidth * AHeight * SizeOf(Single), Src, SrcMap, SrcSize) then Exit;
+  if not MapFlush(AWidth * AHeight * SizeOf(Single), Dst, DstMap, DstSize) then
+  begin
+    fpmunmap(SrcMap, SrcSize);
+    Exit;
+  end;
+
+  try
+    for y := 0 to AHeight - 1 do
+      for x := 0 to AWidth - 1 do
+        Src[y * AWidth + x] := GuardMtValue(y, x);
+    for y := 0 to AHeight - 1 do
+      for x := 0 to AWidth - 1 do
+        Dst[y * AWidth + x] := GuardDestValue(x);
+
+    gCopyCall := ACall;
+    gCopySrc := Src;
+    gCopyDest := Dst;
+    gCopyWidth := AWidth;
+    gCopyHeight := AHeight;
+
+    pid := fpFork;
+    if pid = 0 then
+    begin
+      FillChar(act, SizeOf(act), 0);
+      fpsigaction(SIGSEGV, @act, nil);
+      fpsigaction(SIGBUS, @act, nil);
+      try
+        InvokeCopy;
+      except
+        LibcExit(cException);
+      end;
+      try
+        if not CompareCopy(AWidth, AHeight, Src, Dst) then
+          LibcExit(cWrongValues);
+      except
+        LibcExit(cException);
+      end;
+      LibcExit(0);
+    end;
+
+    if pid < 0 then
+      Exit(gvHarnessError);
+
+    st := 0;
+    repeat
+      rc := fpWaitPid(pid, @st, 0);
+    until (rc = pid) or (rc < 0);
+    if rc < 0 then
+      Exit(gvHarnessError);
+
+    if WIFSIGNALED(st) then
+    begin
+      ASignal := WTERMSIG(st);
+      if (ASignal = SIGSEGV) or (ASignal = SIGBUS) then
+        Result := gvOutOfBounds
+      else
+        Result := gvHarnessError;
+    end
+    else if WIFEXITED(st) then
+    begin
+      ASignal := WEXITSTATUS(st);
+      case ASignal of
+        0            : Result := gvOk;
+        cWrongValues : Result := gvWrongValues;
+        cException   : Result := gvException;
+      else
+        Result := gvHarnessError;
+      end;
+    end;
+  finally
+    fpmunmap(SrcMap, SrcSize);
+    fpmunmap(DstMap, DstSize);
+  end;
+end;
+
+{$ENDIF}
+
+{$IFDEF UNIX}
+
+var
+  gRank1Call   : TGuardRank1Call;
+  gRank1A      : PSingle;
+  gRank1X      : PSingle;
+  gRank1Y      : PSingle;
+  gRank1Width  : NativeInt;
+  gRank1Height : NativeInt;
+
+procedure InvokeRank1;
+begin
+  gRank1Call(gRank1A, gRank1X, gRank1Y, gRank1Width, gRank1Height);
+end;
+
+function CompareRank1(AWidth, AHeight : NativeInt; AA, AX, AY : PSingle;
+  const AAlpha : Single) : Boolean;
+var
+  x, y : NativeInt;
+  Expected : Single;
+begin
+  Result := True;
+  for y := 0 to AHeight - 1 do
+    for x := 0 to AWidth - 1 do
+    begin
+      Expected := GuardMtValue(y, x) + AAlpha * GuardDestValue(y) * GuardVValue(x);
+      if Abs(AA[y * AWidth + x] - Expected) > 1e-4 then
+        Result := False;
+    end;
+end;
+
+function RunGuardedRank1(ACall : TGuardRank1Call; AWidth, AHeight : NativeInt;
+  const AAlpha : Single; out ASignal : cint) : TGuardVerdict;
+var
+  AMap, XMap, YMap : Pointer;
+  ASize, XSize, YSize : PtrUInt;
+  AA, AX, AY : PSingle;
+  pid : TPid;
+  st, rc : cint;
+  act : SigActionRec;
+  x, y : NativeInt;
+begin
+  ASignal := 0;
+  Result := gvHarnessError;
+  if (ACall = nil) or (AWidth <= 0) or (AHeight <= 0) then Exit;
+
+  if not MapFlush(AWidth * AHeight * SizeOf(Single), AA, AMap, ASize) then Exit;
+  if not MapFlush(AHeight * SizeOf(Single), AX, XMap, XSize) then
+  begin
+    fpmunmap(AMap, ASize);
+    Exit;
+  end;
+  if not MapFlush(AWidth * SizeOf(Single), AY, YMap, YSize) then
+  begin
+    fpmunmap(AMap, ASize);
+    fpmunmap(XMap, XSize);
+    Exit;
+  end;
+
+  try
+    for y := 0 to AHeight - 1 do
+      for x := 0 to AWidth - 1 do
+        AA[y * AWidth + x] := GuardMtValue(y, x);
+    for y := 0 to AHeight - 1 do
+      AX[y] := GuardDestValue(y);
+    for x := 0 to AWidth - 1 do
+      AY[x] := GuardVValue(x);
+
+    gRank1Call := ACall;
+    gRank1A := AA;
+    gRank1X := AX;
+    gRank1Y := AY;
+    gRank1Width := AWidth;
+    gRank1Height := AHeight;
+
+    pid := fpFork;
+    if pid = 0 then
+    begin
+      FillChar(act, SizeOf(act), 0);
+      fpsigaction(SIGSEGV, @act, nil);
+      fpsigaction(SIGBUS, @act, nil);
+      try
+        InvokeRank1;
+      except
+        LibcExit(cException);
+      end;
+      try
+        if not CompareRank1(AWidth, AHeight, AA, AX, AY, AAlpha) then
+          LibcExit(cWrongValues);
+      except
+        LibcExit(cException);
+      end;
+      LibcExit(0);
+    end;
+
+    if pid < 0 then
+      Exit(gvHarnessError);
+
+    st := 0;
+    repeat
+      rc := fpWaitPid(pid, @st, 0);
+    until (rc = pid) or (rc < 0);
+    if rc < 0 then
+      Exit(gvHarnessError);
+
+    if WIFSIGNALED(st) then
+    begin
+      ASignal := WTERMSIG(st);
+      if (ASignal = SIGSEGV) or (ASignal = SIGBUS) then
+        Result := gvOutOfBounds
+      else
+        Result := gvHarnessError;
+    end
+    else if WIFEXITED(st) then
+    begin
+      ASignal := WEXITSTATUS(st);
+      case ASignal of
+        0            : Result := gvOk;
+        cWrongValues : Result := gvWrongValues;
+        cException   : Result := gvException;
+      else
+        Result := gvHarnessError;
+      end;
+    end;
+  finally
+    fpmunmap(AMap, ASize);
+    fpmunmap(XMap, XSize);
+    fpmunmap(YMap, YSize);
   end;
 end;
 

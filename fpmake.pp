@@ -14,7 +14,7 @@ begin
   with Installer do
   begin
     P := AddPackage('vsmath');
-    P.Version := '1.0.0';
+    P.Version := '0.1.0';
     P.Author := 'vsmath Contributors';
     P.License := 'Apache-2.0';
     P.Description := 'Single-precision SIMD matrix/vector math for Free Pascal';
