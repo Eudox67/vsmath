@@ -20,6 +20,36 @@ type
 
 {$IFDEF CPUX64}
 
+// ---------------------------------------------------------------------------
+// Contract of the public entry points. This is what a caller may rely on; it is
+// not an implementation detail and does not change within the 0.1.x line.
+//
+// AVX_FFT_Execute(Data, BatchSize, N, Inverse)
+//   Data      - contiguous, BatchSize blocks of 2*N singles, one block per
+//               transform: block b starts at Data + b*2*N floats (b*8*N bytes).
+//               There is no row stride, no base offset and no alignment
+//               precondition; every access is unaligned (vmovups/vmovss/vmovsd).
+//   BatchSize - number of independent transforms. 0 does nothing.
+//   N         - transform size in complex pairs. Powers of two only. N < 2 is a
+//               no-op, any other size raises EArgumentException (there is no
+//               sensible spectrum to return, so it must not return one).
+//   Inverse   - False: forward, unscaled, e^(-2*pi*i*k/N).
+//               True : inverse, e^(+2*pi*i*k/N), with all 2*N output floats
+//               scaled by 1/N, so inverse(forward(x)) = x.
+//   The transform is in place, per block. There is no plan or twiddle cache:
+//   every call allocates its twiddles and bit-reversal table, so the entry
+//   point is reentrant and thread safe, but not allocation free.
+//   The unit is raw AVX2 - no CPUID dispatch, no MatrixASMDispatchSingle entry.
+//   A caller either knows its target or gates on AVXSupport (RTL cpu unit), as
+//   the tests do.
+//
+// AVXVectorScale(Data, Count, Factor)
+//   Data   - contiguous, Count singles, modified in place (X := X * Factor).
+//   Count  - number of FLOATS, not complex pairs. Count <= 0 returns at once.
+//   Factor - broadcast to every element.
+//   Any alignment and any length: 32 float blocks plus a scalar tail. Raw AVX2.
+// ---------------------------------------------------------------------------
+
 // Core execution entry point
 // Data: Interleaved Complex [Re, Im, Re, Im...]
 // BatchSize: Number of rows to process
@@ -51,11 +81,16 @@ asm
   mov rax, Data
   mov rcx, Count
 
+  // a zero or negative count has nothing to scale; without this the scalar
+  // loop below would count rcx further and further away from zero
+  test rcx, rcx;
+  jle @@done;
+
   @@loop:
     cmp rcx, 32;
     jl @@scalar;
 
-    // Unrolled 4x (128 floats per iter)
+    // Unrolled 4x (four ymm = 32 floats per iteration)
     vmovups ymm1, [rax];
     vmulps ymm1, ymm1, ymm0;
     vmovups [rax], ymm1;

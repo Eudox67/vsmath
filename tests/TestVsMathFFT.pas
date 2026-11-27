@@ -31,6 +31,8 @@ type
     procedure TestShiftedImpulseSpectrum;
     procedure TestInverseReconstructsDelta;
     procedure TestBatchedRows;
+    procedure TestBatchRowStride;
+    procedure TestVectorScaleContract;
     procedure TestSizeSweep;
     procedure TestNonPowerOfTwoRejected;
   end;
@@ -249,6 +251,92 @@ begin
   for b := 0 to cBatch - 1 do
     CheckBins(Format('batch row %d', [b]),
       @Data[b * cN * 2], @Want[b * cN * 2], cN);
+end;
+
+// Rows are advanced by exactly 2*N floats and nothing beyond the batch is
+// touched: the pad behind the last row is poisoned and checked afterwards.
+procedure TvsmathFFTTests.TestBatchRowStride;
+const
+  cN = 8;
+  cRows = 2;
+  cPad = 8;
+  cPoison = 1.0e6;
+var
+  Buf, Orig, Want: TSingleArr;
+  i, r: Integer;
+begin
+  if not AVXReady then
+    Exit;
+
+  SetLength(Buf, cRows * cN * 2 + cPad);
+  SetLength(Want, cN * 2);
+
+  for i := 0 to cRows * cN * 2 - 1 do
+    Buf[i] := 0;
+  { two rows with different content, so a row that reads its neighbour's data
+    or writes at the wrong offset cannot pass }
+  for i := 0 to cN * 2 - 1 do
+  begin
+    Buf[i] := ((i * 3) mod 7 - 3) * 0.5;
+    Buf[cN * 2 + i] := ((i * 5) mod 5 - 2) * 0.25;
+  end;
+  for i := cRows * cN * 2 to High(Buf) do
+    Buf[i] := cPoison;
+
+  Orig := Copy(Buf);
+
+  AVX_FFT_Execute(@Buf[0], cRows, cN, False);
+
+  for r := 0 to cRows - 1 do
+  begin
+    RefDFT(@Orig[r * cN * 2], cN, False, @Want[0]);
+    CheckBins(Format('row stride %d', [r]), @Buf[r * cN * 2], @Want[0], cN);
+  end;
+
+  for i := cRows * cN * 2 to High(Buf) do
+    AssertEquals('write past the last row at ' + IntToStr(i), cPoison, Buf[i], 0);
+end;
+
+// AVXVectorScale: in place, any length (32 float blocks + scalar tail), any
+// alignment, no write outside Count, and a non-positive Count is a no-op.
+procedure TvsmathFFTTests.TestVectorScaleContract;
+const
+  cCount = 41;   { not a multiple of 8, so the scalar tail runs }
+  cPad = 8;
+  cPoison = 1.0e6;
+var
+  Buf: TSingleArr;
+  P: PSingle;
+  i: Integer;
+begin
+  if not AVXReady then
+    Exit;
+
+  SetLength(Buf, cCount + 2 * cPad + 1);
+  for i := 0 to High(Buf) do
+    Buf[i] := cPoison;
+
+  { one element in: the data pointer is 4-byte, not 32-byte, aligned }
+  P := @Buf[cPad + 1];
+  for i := 0 to cCount - 1 do
+    P[i] := Single(i mod 9) * 0.25;
+
+  AVXVectorScale(P, cCount, 2.0);
+
+  for i := 0 to cCount - 1 do
+    AssertEquals('Scale element ' + IntToStr(i),
+      Single(i mod 9) * 0.25 * 2.0, P[i], 0);
+
+  for i := 0 to cPad do
+    AssertEquals('Scale head pad ' + IntToStr(i), cPoison, Buf[i], 0);
+  for i := cPad + 1 + cCount to High(Buf) do
+    AssertEquals('Scale tail pad ' + IntToStr(i), cPoison, Buf[i], 0);
+
+  { zero and negative counts must return, not walk the buffer }
+  AVXVectorScale(P, 0, 2.0);
+  AVXVectorScale(P, -5, 2.0);
+  AssertEquals('Scale with Count <= 0 leaves the data alone',
+    Single((cCount - 1) mod 9) * 0.25 * 2.0, P[cCount - 1], 0);
 end;
 
 // Every power-of-two size the radix-2 pass covers, including the stages that
