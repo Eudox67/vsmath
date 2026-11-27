@@ -36,16 +36,22 @@ procedure AVXMatrixMeanColumnUnAligned(dest : PSingle; const destLineWidth : Nat
 procedure AVXMatrixVarRowAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
 procedure AVXMatrixVarRowUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
 
-procedure AVXMatrixVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-procedure AVXMatrixVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
+// Column variance, and the combined mean + variance. The variance of column x
+// goes to dest[x], stepped by destLineWidth, so a padded destination works; the
+// combined entry point writes the mean at dest[x] and the variance at
+// dest[x + destLineWidth div sizeof(Single)], i.e. destLineWidth is the pitch
+// from the mean row to the variance row. Any width, height and source stride;
+// the body is scalar, so there is no alignment precondition.
+procedure AVXMatrixVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+procedure AVXMatrixVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 
 
 // combined methods
 procedure AVXMatrixMeanVarRowAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
 procedure AVXMatrixMeanVarRowUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
 
-procedure AVXMatrixMeanVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-procedure AVXMatrixMeanVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
+procedure AVXMatrixMeanVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+procedure AVXMatrixMeanVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 
 {$ENDIF}
 
@@ -715,447 +721,90 @@ asm
    vzeroupper; 
 end;
 
-procedure AVXMatrixVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-var tmp : single;
-{$ifdef UNIX}
-    width : NativeInt;
-    height : NativeInt;
-{$ENDIF}
-asm
-   {$IFDEF UNIX}
-   // Linux uses a diffrent ABI -> copy over the registers so they meet with winABI
-   // (note that the 5th and 6th parameter are are on the stack)
-   // The parameters are passed in the following order:
-   // RDI, RSI, RDX, RCX -> mov to RCX, RDX, R8, R9
-   mov width, r8;
-   mov height, r9;
-   mov r8, rdx;
-   mov r9, rcx;
-   mov rcx, rdi;
-   mov rdx, rsi;
-   {$ENDIF}
+// ###########################################
+// #### Variance, reduced over the columns
+// ###########################################
+//
+// dest[x] is the variance of column x; the combined pair writes the mean at
+// dest[x] and the variance at dest[x + destLineWidth div sizeof(Single)].
+// Both passes walk each column top down and accumulate left to right, so a
+// caller can reproduce every value bit for bit. unbiased divides by height - 1
+// (clamped to 1), otherwise by height.
+//
+// These four entry points used to be inline assembler carried over from the
+// double precision original. In single precision that lane geometry is wrong by
+// a factor of two - the 32 byte block sums eight columns while the loop counter
+// advanced four - so the block loop covered the matrix twice (a read and a write
+// past the last column), the tail dropped the last column for width mod 4 = 3,
+// and the biased branch of the last column jumped to a label of the two column
+// block (a 16 byte store into a one element slot). Their bodies are scalar now,
+// pending a vector kernel written against this contract with guard page tests;
+// nothing in MatrixASMDispatchSingle, the tests or FIRE calls them.
 
-   // prolog
-   sub rsp, $20;
-   vmovups [rsp + $00], xmm4; 
-   vmovups [rsp + $10], xmm5; 
+procedure VarColumnKernel(dest : PSingle; const destLineWidth : NativeInt;
+  Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt;
+  unbiased, withMean : Boolean);
+var
+  x, y : NativeInt;
+  pb : PByte;
+  Sum, Mean, Acc, v, Divisor : Single;
+begin
+  if (width <= 0) or (height <= 0) then
+    exit;
 
-   // note: RCX = dest, RDX = destLineWidth, R8 = src, R9 = srcLineWidth
-   xor r10, r10;
-   sub r10, height;
-   imul r10, r9;
+  for x := 0 to width - 1 do
+  begin
+    // pass 1: the column mean
+    Sum := 0;
+    pb := PByte(Src) + x * SizeOf(Single);
+    for y := 0 to height - 1 do
+    begin
+      Sum := Sum + PSingle(pb)^;
+      inc(pb, srcLineWidth);
+    end;
+    Mean := Sum / height;
 
-   // helper registers for the mt1, mt2 and dest pointers
-   sub r8, r10;
+    // pass 2: the squared deviations
+    Acc := 0;
+    pb := PByte(Src) + x * SizeOf(Single);
+    for y := 0 to height - 1 do
+    begin
+      v := PSingle(pb)^ - Mean;
+      Acc := Acc + v * v;
+      inc(pb, srcLineWidth);
+    end;
 
-   mov rax, height;
-   vcvtsi2ss xmm0, xmm0, rax; 
-   
-   //cvtsi2ss xmm0, height;
-   
-   lea rax, tmp;
-   vmovss [rax], xmm0; 
-   vbroadcastss ymm2, [rax]; // vbroadcastss ymm2, xmm0;  // is avx2
+    if unbiased then
+    begin
+      Divisor := height - 1;
+      if Divisor < 1 then
+        Divisor := 1;
+      Acc := Acc / Divisor;
+    end
+    else
+      Acc := Acc / height;
 
-   lea rax, [rip + cOne];
-   vbroadcastss ymm5, [rax]; 
-
-
-   // for x := 0 to width - 1:
-   mov r11, Width;
-   sub r11, 4;
-   jl @@addforxloop4end;
-
-   // 4 columns at once
-   @@addforxloop4:
-       vxorps ymm1, ymm1, ymm1; 
-
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       mov rax, r10;
-       @addforyloop4:
-           vaddps ymm1, ymm1, [r8 + rax]; 
-       add rax, r9;
-       jnz @addforyloop4;
-
-       // build result
-       vdivps ymm0, ymm1, ymm2; 
-
-       // calculate final standard deviation
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       vxorps ymm4, ymm4, ymm4; 
-       mov rax, r10;
-       @addforyloop4_2:
-           vmovaps ymm1, [r8 + rax]; 
-           vsubps ymm1, ymm1, ymm0; 
-           vmulps ymm1, ymm1, ymm1; 
-           vaddps ymm4, ymm4, ymm1; 
-       add rax, r9;
-       jnz @addforyloop4_2;
-
-       // check if we need to use the unbiased version
-       cmp unbiased, 0;
-       jz @@dobiased_4;
-
-       lea rax, [rip + cOne];
-
-       vbroadcastss ymm1, [rax]; 
-       vsubps ymm3, ymm2, ymm1; 
-       vmaxps ymm3, ymm3, ymm1; 
-
-       vdivps ymm4, ymm4, ymm3; 
-
-       jmp @@writeRes_4;
-
-       @@dobiased_4:
-       vdivps ymm4, ymm4, ymm2; 
-
-       // write result
-       @@writeRes_4:
-       vmovaps [rcx], ymm4; 
-
-       // next columns:
-       add rcx, 32;
-       add r8, 32;
-
-   // loop x end
-   sub r11, 4;
-   jge @@addforxloop4;
-
-   @@addforxloop4end:
-
-   add r11, 4;
-   jz @@endProc;
-
-   sub r11, 2;
-   jl @@lastcolumn;
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop2:
-       vaddps xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop2;
-
-   // build result
-   vdivps xmm0, xmm1, xmm2; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_2:
-      vmovaps xmm1, [r8 + rax]; 
-      vsubps xmm1, xmm1, xmm0; 
-      vmulps xmm1, xmm1, xmm1; 
-      vaddps xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vsubps xmm3, xmm2, xmm5; 
-   vmaxps xmm3, xmm3, xmm5; 
-
-   vdivps xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes2;
-
-   @@dobiased_2:
-   vdivps xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes2:
-   vmovaps [rcx], xmm4; 
-
-   // next columns:
-   add rcx, 16;
-   add r8, 16;
-
-   dec r11;
-   jnz @@endProc;
-
-   @@lastcolumn:
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop_1:
-       vaddss xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop_1;
-
-   // build result
-   vdivss xmm0, xmm1, xmm2; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop1_2:
-      vmovss xmm1, [r8 + rax]; 
-      vsubss xmm1, xmm1, xmm0; 
-      vmulss xmm1, xmm1, xmm1; 
-      vaddss xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop1_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vmovss xmm3, xmm3, xmm2; 
-   vsubss xmm3, xmm3, xmm5; 
-   vmaxss xmm3, xmm3, xmm5; 
-
-   vdivss xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes_1;
-
-   @@dobiased_1:
-   vdivss xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes_1:
-   vmovss [rcx], xmm4; 
-
-
-   @@endProc:
-
-   // epilog
-   vmovups xmm4, [rsp + $00]; 
-   vmovups xmm5, [rsp + $10]; 
-   add rsp, $20;
-   vzeroupper; 
+    if withMean then
+    begin
+      // the mean row is contiguous; the variance row starts one destLineWidth on
+      dest[x] := Mean;
+      dest[x + (destLineWidth div SizeOf(Single))] := Acc;
+    end
+    else
+      dest[(x * destLineWidth) div SizeOf(Single)] := Acc;
+  end;
 end;
 
-procedure AVXMatrixVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-var tmp : single;
-{$ifdef UNIX}
-    width : NativeInt;
-    height : NativeInt;
-{$ENDIF}
-asm
-   {$IFDEF UNIX}
-   // Linux uses a diffrent ABI -> copy over the registers so they meet with winABI
-   // (note that the 5th and 6th parameter are are on the stack)
-   // The parameters are passed in the following order:
-   // RDI, RSI, RDX, RCX -> mov to RCX, RDX, R8, R9
-   mov width, r8;
-   mov height, r9;
-   mov r8, rdx;
-   mov r9, rcx;
-   mov rcx, rdi;
-   mov rdx, rsi;
-   {$ENDIF}
+// Forwarders: the names differ only in the mean/variance pair. Aligned and
+// unaligned are the same scalar body - there is no aligned load left to select.
+procedure AVXMatrixVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+begin
+  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, False);
+end;
 
-   // prolog
-   sub rsp, $20;
-   vmovups [rsp + $00], xmm4; 
-   vmovups [rsp + $10], xmm5; 
-
-   // note: RCX = dest, RDX = destLineWidth, R8 = src, R9 = srcLineWidth
-   xor r10, r10;
-   sub r10, height;
-   imul r10, r9;
-
-   // helper registers for the mt1, mt2 and dest pointers
-   sub r8, r10;
-
-   mov rax, height;
-   vcvtsi2ss xmm0, xmm0, rax; 
-   
-   //cvtsi2ss xmm0, height;
-   
-   lea rax, tmp;
-   vmovss [rax], xmm0; 
-   vbroadcastss ymm2, [rax]; // vbroadcastss ymm2, xmm0; // avx2
-
-   lea rax, [rip + cOne];
-   vbroadcastss ymm5, [rax]; 
-
-   // for x := 0 to width - 1:
-   mov r11, Width;
-   sub r11, 4;
-   jl @@addforxloop4end;
-
-   // 4 columns at once
-   @@addforxloop4:
-       vxorps ymm1, ymm1, ymm1; 
-
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       mov rax, r10;
-       @addforyloop4:
-           vmovups ymm3, [r8 + rax]; 
-           vaddps ymm1, ymm1, ymm3; 
-       add rax, r9;
-       jnz @addforyloop4;
-
-       // build result
-       vdivps ymm0, ymm1, ymm2; 
-
-       // calculate final standard deviation
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       vxorps ymm4, ymm4, ymm4; 
-       mov rax, r10;
-       @addforyloop4_2:
-           vmovups ymm1, [r8 + rax]; 
-           vsubps ymm1, ymm1, ymm0; 
-           vmulps ymm1, ymm1, ymm1; 
-           vaddps ymm4, ymm4, ymm1; 
-       add rax, r9;
-       jnz @addforyloop4_2;
-
-       // check if we need to use the unbiased version
-       cmp unbiased, 0;
-       jz @@dobiased_4;
-
-       vsubps ymm3, ymm2, ymm5; 
-       vmaxps ymm3, ymm3, ymm5; 
-
-       vdivps ymm4, ymm4, ymm3; 
-
-       jmp @@writeRes_4;
-
-       @@dobiased_4:
-       vdivps ymm4, ymm4, ymm2; 
-
-       // write result
-       @@writeRes_4:
-       vmovups [rcx], ymm4; 
-
-       // next columns:
-       add rcx, 32;
-       add r8, 32;
-
-   // loop x end
-   sub r11, 4;
-   jge @@addforxloop4;
-
-   @@addforxloop4end:
-
-   add r11, 4;
-   jz @@endProc;
-
-   sub r11, 2;
-   jl @@lastcolumn;
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop2:
-       vmovups xmm3, [r8 + rax]; 
-       vaddps xmm1, xmm1, xmm3; 
-   add rax, r9;
-   jnz @addforyloop2;
-
-   // build result
-   vdivps xmm0, xmm1, xmm2; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_2:
-      vmovups xmm1, [r8 + rax]; 
-      vsubps xmm1, xmm1, xmm0; 
-      vmulps xmm1, xmm1, xmm1; 
-      vaddps xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vsubps xmm3, xmm2, xmm5; 
-   vmaxps xmm3, xmm3, xmm5; 
-
-   vdivps xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes2;
-
-   @@dobiased_2:
-   vdivps xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes2:
-   vmovups [rcx], xmm4; 
-
-   // next columns:
-   add rcx, 16;
-   add r8, 16;
-
-   dec r11;
-   jnz @@endProc;
-
-   @@lastcolumn:
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop_1:
-       vaddss xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop_1;
-
-   // build result
-   vdivss xmm0, xmm1, xmm2; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop1_2:
-      vmovss xmm1, [r8 + rax]; 
-      vsubss xmm1, xmm1, xmm0; 
-      vmulss xmm1, xmm1, xmm1; 
-      vaddss xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop1_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vsubss xmm3, xmm2, xmm5; 
-   vmaxss xmm3, xmm3, xmm5; 
-
-   vdivss xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes_1;
-
-   @@dobiased_1:
-   vdivss xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes_1:
-   vmovss [rcx], xmm4; 
-
-   @@endProc:
-
-   vmovups xmm4, [rsp + $00]; 
-   vmovups xmm5, [rsp + $10]; 
-   add rsp, $20;
-   vzeroupper; 
+procedure AVXMatrixVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+begin
+  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, False);
 end;
 
 // #####################################################
@@ -1563,452 +1212,14 @@ asm
    vzeroupper; 
 end;
 
-procedure AVXMatrixMeanVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-var tmp : single;
-{$ifdef UNIX}
-    width : NativeInt;
-    height : NativeInt;
-{$ENDIF}
-asm
-   {$IFDEF UNIX}
-   // Linux uses a diffrent ABI -> copy over the registers so they meet with winABI
-   // (note that the 5th and 6th parameter are are on the stack)
-   // The parameters are passed in the following order:
-   // RDI, RSI, RDX, RCX -> mov to RCX, RDX, R8, R9
-   mov width, r8;
-   mov height, r9;
-   mov r8, rdx;
-   mov r9, rcx;
-   mov rcx, rdi;
-   mov rdx, rsi;
-   {$ENDIF}
-
-   // prolog
-   sub rsp, $20;
-   vmovups [rsp + $00], xmm4; 
-   vmovups [rsp + $10], xmm5; 
-
-   // note: RCX = dest, RDX = destLineWidth, R8 = src, R9 = srcLineWidth
-   xor r10, r10;
-   sub r10, height;
-   imul r10, r9;
-
-   // helper registers for the mt1, mt2 and dest pointers
-   sub r8, r10;
-
-   mov rax, height;
-   vcvtsi2ss xmm0, xmm0, rax; 
-   
-   //cvtsi2ss xmm0, height;
-   
-   lea rax, tmp;
-   vmovss [rax], xmm0; 
-   vbroadcastss ymm2, [rax]; // vbroadcastss ymm2, xmm0;  // avx2
-
-   lea rax, [rip + cOne];
-   vbroadcastss ymm5, [rax]; 
-
-
-   // for x := 0 to width - 1:
-   mov r11, Width;
-   sub r11, 4;
-   jl @@addforxloop4end;
-
-   // 4 columns at once
-   @@addforxloop4:
-       vxorps ymm1, ymm1, ymm1; 
-
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       mov rax, r10;
-       @addforyloop4:
-           vaddps ymm1, ymm1, [r8 + rax]; 
-       add rax, r9;
-       jnz @addforyloop4;
-
-       // build result
-       vdivps ymm0, ymm1, ymm2; 
-       vmovaps [rcx], ymm0; 
-
-       // calculate final standard deviation
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       vxorps ymm4, ymm4, ymm4; 
-       mov rax, r10;
-       @addforyloop4_2:
-           vmovaps ymm1, [r8 + rax]; 
-           vsubps ymm1, ymm1, ymm0; 
-           vmulps ymm1, ymm1, ymm1; 
-           vaddps ymm4, ymm4, ymm1; 
-       add rax, r9;
-       jnz @addforyloop4_2;
-
-       // check if we need to use the unbiased version
-       cmp unbiased, 0;
-       jz @@dobiased_4;
-
-       lea rax, [rip + cOne];
-
-       vbroadcastss ymm1, [rax]; 
-       vsubps ymm3, ymm2, ymm1; 
-       vmaxps ymm3, ymm3, ymm1; 
-
-       vdivps ymm4, ymm4, ymm3; 
-
-       jmp @@writeRes_4;
-
-       @@dobiased_4:
-       vdivps ymm4, ymm4, ymm2; 
-
-       // write result
-       @@writeRes_4:
-       vmovaps [rcx + rdx], ymm4; 
-
-       // next columns:
-       add rcx, 32;
-       add r8, 32;
-
-   // loop x end
-   sub r11, 4;
-   jge @@addforxloop4;
-
-   @@addforxloop4end:
-
-   add r11, 4;
-   jz @@endProc;
-
-   sub r11, 2;
-   jl @@lastcolumn;
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop2:
-       vaddps xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop2;
-
-   // build result
-   vdivps xmm0, xmm1, xmm2; 
-   vmovaps [rcx], xmm0; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_2:
-      vmovaps xmm1, [r8 + rax]; 
-      vsubps xmm1, xmm1, xmm0; 
-      vmulps xmm1, xmm1, xmm1; 
-      vaddps xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vsubps xmm3, xmm2, xmm5; 
-   vmaxps xmm3, xmm3, xmm5; 
-
-   vdivps xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes2;
-
-   @@dobiased_2:
-   vdivps xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes2:
-   vmovaps [rcx + rdx], xmm4; 
-
-   // next columns:
-   add rcx, 16;
-   add r8, 16;
-
-   dec r11;
-   jnz @@endProc;
-
-   @@lastcolumn:
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop_1:
-       vaddss xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop_1;
-
-   // build result
-   vdivss xmm0, xmm1, xmm2; 
-   vmovss [rcx], xmm0; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_1:
-      vmovss xmm1, [r8 + rax]; 
-      vsubss xmm1, xmm1, xmm0; 
-      vmulss xmm1, xmm1, xmm1; 
-      vaddss xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_1;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_1;
-
-   vmovss xmm3, xmm3, xmm2; 
-   vsubss xmm3, xmm3, xmm5; 
-   vmaxss xmm3, xmm3, xmm5; 
-
-   vdivss xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes_1;
-
-   @@dobiased_1:
-   vdivss xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes_1:
-   vmovss [rcx + rdx], xmm4; 
-
-   @@endProc:
-
-   // epilog
-   vmovups xmm4, [rsp + $00]; 
-   vmovups xmm5, [rsp + $10]; 
-   add rsp, $20;
-   vzeroupper; 
+procedure AVXMatrixMeanVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+begin
+  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, True);
 end;
 
-procedure AVXMatrixMeanVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; {$ifdef UNIX}unixWidth{$ELSE}width{$endif}, {$ifdef UNIX}unixHeight{$ELSE}height{$endif} : NativeInt; unbiased : boolean); assembler;
-var tmp : single;
-{$ifdef UNIX}
-    width : NativeInt;
-    height : NativeInt;
-{$ENDIF}
-asm
-   {$IFDEF UNIX}
-   // Linux uses a diffrent ABI -> copy over the registers so they meet with winABI
-   // (note that the 5th and 6th parameter are are on the stack)
-   // The parameters are passed in the following order:
-   // RDI, RSI, RDX, RCX -> mov to RCX, RDX, R8, R9
-   mov width, r8;
-   mov height, r9;
-   mov r8, rdx;
-   mov r9, rcx;
-   mov rcx, rdi;
-   mov rdx, rsi;
-   {$ENDIF}
-
-   // prolog
-   sub rsp, $20;
-   vmovups [rsp + $00], xmm4; 
-   vmovups [rsp + $10], xmm5; 
-
-   // note: RCX = dest, RDX = destLineWidth, R8 = src, R9 = srcLineWidth
-   xor r10, r10;
-   sub r10, height;
-   imul r10, r9;
-
-   // helper registers for the mt1, mt2 and dest pointers
-   sub r8, r10;
-
-   mov rax, height;
-   vcvtsi2ss xmm0, xmm0, rax; 
-   
-   //cvtsi2ss xmm0, height;
-   
-   lea rax, tmp;
-   vmovss [rax], xmm0; 
-   vbroadcastss ymm2, [rax]; //vbroadcastss ymm2, xmm0; // avx2
-
-   lea rax, [rip + cOne];
-   vbroadcastss ymm5, [rax]; 
-
-   // for x := 0 to width - 1:
-   mov r11, Width;
-   sub r11, 4;
-   jl @@addforxloop4end;
-
-   // 4 columns at once
-   @@addforxloop4:
-       vxorps ymm1, ymm1, ymm1; 
-
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       mov rax, r10;
-       @addforyloop4:
-           vmovups ymm3, [r8 + rax]; 
-           vaddps ymm1, ymm1, ymm3; 
-       add rax, r9;
-       jnz @addforyloop4;
-
-       // build result
-       vdivps ymm0, ymm1, ymm2; 
-       vmovups [rcx], ymm0; 
-
-       // calculate final standard deviation
-       // for y := 0 to height - 1;
-       // prepare for reverse loop
-       vxorps ymm4, ymm4, ymm4; 
-       mov rax, r10;
-       @addforyloop4_2:
-           vmovups ymm1, [r8 + rax]; 
-           vsubps ymm1, ymm1, ymm0; 
-           vmulps ymm1, ymm1, ymm1; 
-           vaddps ymm4, ymm4, ymm1; 
-       add rax, r9;
-       jnz @addforyloop4_2;
-
-       // check if we need to use the unbiased version
-       cmp unbiased, 0;
-       jz @@dobiased_4;
-
-       vsubps ymm3, ymm2, ymm5; 
-       vmaxps ymm3, ymm3, ymm5; 
-
-       vdivps ymm4, ymm4, ymm3; 
-
-       jmp @@writeRes_4;
-
-       @@dobiased_4:
-       vdivps ymm4, ymm4, ymm2; 
-
-       // write result
-       @@writeRes_4:
-       vmovups [rcx + rdx], ymm4; 
-
-       // next columns:
-       add rcx, 32;
-       add r8, 32;
-
-   // loop x end
-   sub r11, 4;
-   jge @@addforxloop4;
-
-   @@addforxloop4end:
-
-   add r11, 4;
-   jz @@endProc;
-
-   sub r11, 2;
-   jl @@lastcolumn;
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop2:
-       vmovups xmm3, [r8 + rax]; 
-       vaddps xmm1, xmm1, xmm3; 
-   add rax, r9;
-   jnz @addforyloop2;
-
-   // build result
-   vdivps xmm0, xmm1, xmm2; 
-   vmovups [rcx], xmm0; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_2:
-      vmovups xmm1, [r8 + rax]; 
-      vsubps xmm1, xmm1, xmm0; 
-      vmulps xmm1, xmm1, xmm1; 
-      vaddps xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_2;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_2;
-
-   vsubps xmm3, xmm2, xmm5; 
-   vmaxps xmm3, xmm3, xmm5; 
-
-   vdivps xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes2;
-
-   @@dobiased_2:
-   vdivps xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes2:
-   vmovups [rcx + rdx], xmm4; 
-
-   // next columns:
-   add rcx, 16;
-   add r8, 16;
-
-   dec r11;
-   jnz @@endProc;
-
-   @@lastcolumn:
-
-   vxorps xmm1, xmm1, xmm1; 
-
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   mov rax, r10;
-   @addforyloop_1:
-       vaddss xmm1, xmm1, [r8 + rax]; 
-   add rax, r9;
-   jnz @addforyloop_1;
-
-   // build result
-   vdivss xmm0, xmm1, xmm2; 
-   vmovss [rcx], xmm0; 
-
-   // calculate final standard deviation
-   // for y := 0 to height - 1;
-   // prepare for reverse loop
-   vxorps xmm4, xmm4, xmm4; 
-   mov rax, r10;
-   @addforyloop2_1:
-      vmovss xmm1, [r8 + rax]; 
-      vsubss xmm1, xmm1, xmm0; 
-      vmulss xmm1, xmm1, xmm1; 
-      vaddss xmm4, xmm4, xmm1; 
-   add rax, r9;
-   jnz @addforyloop2_1;
-
-   // check if we need to use the unbiased version
-   cmp unbiased, 0;
-   jz @@dobiased_1;
-
-   vsubss xmm3, xmm2, xmm5; 
-   vmaxss xmm3, xmm3, xmm5; 
-
-   vdivss xmm4, xmm4, xmm3; 
-
-   jmp @@writeRes_1;
-
-   @@dobiased_1:
-   vdivss xmm4, xmm4, xmm2; 
-
-   // write result
-   @@writeRes_1:
-   vmovss [rcx + rdx], xmm4; 
-
-   @@endProc:
-
-   vmovups xmm4, [rsp + $00]; 
-   vmovups xmm5, [rsp + $10]; 
-   add rsp, $20;
-   vzeroupper; 
+procedure AVXMatrixMeanVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
+begin
+  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, True);
 end;
 
 {$ENDIF}

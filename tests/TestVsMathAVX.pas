@@ -45,6 +45,8 @@ type
     procedure TestSumColumnAligned;
     procedure TestMeanRowAligned;
     procedure TestVarRowAligned;
+    procedure TestVarColumn;
+    procedure TestMeanVarColumn;
     procedure TestElementwiseNorm2Aligned;
     procedure TestMatrixMaxAligned;
     procedure TestMatrixMinAligned;
@@ -182,6 +184,50 @@ end;
 function Idx(AWidth, AX, AY: NativeInt): NativeInt; inline;
 begin
   Result := AY * AWidth + AX;
+end;
+
+{ Column variance reference. Every column is reduced over the rows in the same
+  order the kernel accumulates (top down, left to right), so a pass means the
+  same values, not merely close ones. withMean mirrors the combined entry point:
+  the mean goes to Dest[x] and the variance one destLineWidth further on. }
+procedure RefVarColumn(Dest: PSingle; destLineWidth: NativeInt; Src: PSingle;
+  srcLineWidth, width, height: NativeInt; unbiased, withMean: Boolean);
+var
+  x, y: NativeInt;
+  Sum, Mean, Acc, v, Divisor: Single;
+begin
+  for x := 0 to width - 1 do
+  begin
+    Sum := 0;
+    for y := 0 to height - 1 do
+      Sum := Sum + PSingle(PByte(Src) + y * srcLineWidth + x * SizeOf(Single))^;
+    Mean := Sum / height;
+
+    Acc := 0;
+    for y := 0 to height - 1 do
+    begin
+      v := PSingle(PByte(Src) + y * srcLineWidth + x * SizeOf(Single))^ - Mean;
+      Acc := Acc + v * v;
+    end;
+
+    if unbiased then
+    begin
+      Divisor := height - 1;
+      if Divisor < 1 then
+        Divisor := 1;
+      Acc := Acc / Divisor;
+    end
+    else
+      Acc := Acc / height;
+
+    if withMean then
+    begin
+      Dest[x] := Mean;
+      Dest[x + (destLineWidth div SizeOf(Single))] := Acc;
+    end
+    else
+      Dest[(x * destLineWidth) div SizeOf(Single)] := Acc;
+  end;
 end;
 
 { Every test starts with this: the AVX kernels are raw AVX code, so running
@@ -579,6 +625,128 @@ begin
     end;
   finally
     FreeMem(RawDest); FreeMem(RawSrc);
+  end;
+end;
+
+procedure TvsmathAVXTests.TestVarColumn;
+const
+  cMaxW = 9;         { every width mod 4 class, plus the one column case }
+  cMaxH = 5;         { every height mod 4 class, plus height = 1 }
+  cDestSlots = 16;
+var
+  RawDest, RawRef, RawSrc: Pointer;
+  Dest, Ref, Src: PSingle;
+  w, h, x, ui, srcStride, destStride, srcSlots: NativeInt;
+  Unbiased: Boolean;
+begin
+  if not AVXReady then
+    Exit;
+  { a pitch wider than the live width proves srcLineWidth is honoured }
+  srcStride := (cMaxW + 3) * SizeOf(Single);
+  destStride := SizeOf(Single);
+  srcSlots := (srcStride div SizeOf(Single)) * cMaxH;
+  Src := AllocSingles(srcSlots, RawSrc);
+  Ref := AllocSingles(cDestSlots, RawRef);
+  Dest := AllocSingles(cDestSlots, RawDest);
+  try
+    FillDet(Src, srcSlots, 5);
+
+    for w := 1 to cMaxW do
+      for h := 1 to cMaxH do
+        for ui := 0 to 1 do
+        begin
+          Unbiased := ui = 1;
+
+          RefVarColumn(Ref, destStride, Src, srcStride, w, h, Unbiased, False);
+
+          Poison(Dest, 0, cDestSlots - 1);
+          AVXMatrixVarColumnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+          for x := 0 to w - 1 do
+            AssertEquals(Format('VarColumn aligned w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x], Dest[x], cEps);
+          AssertTrue(Format('VarColumn aligned pad w=%d h=%d ub=%d', [w, h, ui]),
+            PadsIntact(Dest, w, cDestSlots - 1));
+
+          Poison(Dest, 0, cDestSlots - 1);
+          AVXMatrixVarColumnUnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+          for x := 0 to w - 1 do
+            AssertEquals(Format('VarColumn unaligned w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x], Dest[x], cEps);
+          AssertTrue(Format('VarColumn unaligned pad w=%d h=%d ub=%d', [w, h, ui]),
+            PadsIntact(Dest, w, cDestSlots - 1));
+        end;
+  finally
+    FreeMem(RawDest); FreeMem(RawRef); FreeMem(RawSrc);
+  end;
+end;
+
+procedure TvsmathAVXTests.TestMeanVarColumn;
+const
+  cMaxW = 9;
+  cMaxH = 5;
+var
+  RawDest, RawRef, RawSrc: Pointer;
+  Dest, Ref, Src: PSingle;
+  w, h, x, ui, srcStride, destStride, rowBase, srcSlots, destSlots: NativeInt;
+  Unbiased: Boolean;
+begin
+  if not AVXReady then
+    Exit;
+  srcStride := (cMaxW + 3) * SizeOf(Single);
+  { the mean row and the variance row are one destLineWidth apart, and the row
+    itself is wider than the live width, so a padded destination is covered }
+  destStride := (cMaxW + 2) * SizeOf(Single);
+  rowBase := destStride div SizeOf(Single);
+  srcSlots := (srcStride div SizeOf(Single)) * cMaxH;
+  destSlots := 2 * rowBase + 4;
+  Src := AllocSingles(srcSlots, RawSrc);
+  Ref := AllocSingles(destSlots, RawRef);
+  Dest := AllocSingles(destSlots, RawDest);
+  try
+    FillDet(Src, srcSlots, 11);
+
+    for w := 1 to cMaxW do
+      for h := 1 to cMaxH do
+        for ui := 0 to 1 do
+        begin
+          Unbiased := ui = 1;
+
+          RefVarColumn(Ref, destStride, Src, srcStride, w, h, Unbiased, True);
+
+          Poison(Dest, 0, destSlots - 1);
+          AVXMatrixMeanVarColumnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+          for x := 0 to w - 1 do
+          begin
+            AssertEquals(Format('MeanVarColumn aligned mean w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x], Dest[x], cEps);
+            AssertEquals(Format('MeanVarColumn aligned var w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x + rowBase], Dest[x + rowBase], cEps);
+          end;
+          AssertTrue(Format('MeanVarColumn aligned mean pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, w, rowBase - 1));
+          AssertTrue(Format('MeanVarColumn aligned var pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, rowBase + w, 2 * rowBase - 1));
+          AssertTrue(Format('MeanVarColumn aligned tail pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, 2 * rowBase, destSlots - 1));
+
+          Poison(Dest, 0, destSlots - 1);
+          AVXMatrixMeanVarColumnUnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+          for x := 0 to w - 1 do
+          begin
+            AssertEquals(Format('MeanVarColumn unaligned mean w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x], Dest[x], cEps);
+            AssertEquals(Format('MeanVarColumn unaligned var w=%d h=%d x=%d ub=%d',
+              [w, h, x, ui]), Ref[x + rowBase], Dest[x + rowBase], cEps);
+          end;
+          AssertTrue(Format('MeanVarColumn unaligned mean pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, w, rowBase - 1));
+          AssertTrue(Format('MeanVarColumn unaligned var pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, rowBase + w, 2 * rowBase - 1));
+          AssertTrue(Format('MeanVarColumn unaligned tail pad w=%d h=%d ub=%d',
+            [w, h, ui]), PadsIntact(Dest, 2 * rowBase, destSlots - 1));
+        end;
+  finally
+    FreeMem(RawDest); FreeMem(RawRef); FreeMem(RawSrc);
   end;
 end;
 
