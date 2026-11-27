@@ -172,9 +172,11 @@ uses
 
 function TvsmathGuardTests.AVXReady: Boolean;
 begin
-  Result := AVXSupport;
+  { the AVX kernels under test use AVX2 (vbroadcastss with a ymm destination);
+    AVXSupport alone is the AVX1 bit }
+  Result := AVXSupport and AVX2Support;
   if not Result then
-    Ignore('CPU has no AVX support');
+    Ignore('CPU has no AVX2 support');
 end;
 
 { The reference implementation: what every kernel has to reproduce. }

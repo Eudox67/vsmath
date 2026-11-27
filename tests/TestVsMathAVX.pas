@@ -236,9 +236,12 @@ end;
   every call site. }
 function TvsmathAVXTests.AVXReady: Boolean;
 begin
-  Result := AVXSupport;
+  { the kernels use AVX2 - vbroadcastss with a ymm destination - while
+    AVXSupport alone is the AVX1 bit, so an AVX1-only CPU would fault inside the
+    kernel instead of failing an assertion }
+  Result := AVXSupport and AVX2Support;
   if not Result then
-    Ignore('CPU has no AVX support');
+    Ignore('CPU has no AVX2 support');
 end;
 
 procedure TvsmathAVXTests.TestAbsAligned;
@@ -1603,7 +1606,9 @@ begin
       RefConvolve(Ref, A, B, aLen, bLen);
       Run('AVX convolve', @AVXVecConvolveRevB);
       Run('SSE convolve', @ASMVecConvolveRevB);
-      Run('FMA convolve', @FMAVecConvolveRevB);
+      { the FMA body really executes vfmadd231ss, so it needs FMA3 as well }
+      if FMASupport then
+        Run('FMA convolve', @FMAVecConvolveRevB);
     end;
   finally
     FreeMem(RawA); FreeMem(RawB); FreeMem(RawDest); FreeMem(RawRef);

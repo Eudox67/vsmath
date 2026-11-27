@@ -116,9 +116,11 @@ end;
 
 function TvsmathFFTTests.AVXReady: Boolean;
 begin
-  Result := AVXSupport;
+  { AVX_FFT_Execute and AVXVectorScale are raw AVX2 (vbroadcastss with a ymm
+    destination); AVXSupport alone is the AVX1 bit }
+  Result := AVXSupport and AVX2Support;
   if not Result then
-    Ignore('CPU has no AVX support');
+    Ignore('CPU has no AVX2 support');
 end;
 
 procedure TvsmathFFTTests.TestForwardMatchesDFT;

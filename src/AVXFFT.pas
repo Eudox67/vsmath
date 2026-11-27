@@ -40,8 +40,9 @@ type
 //   every call allocates its twiddles and bit-reversal table, so the entry
 //   point is reentrant and thread safe, but not allocation free.
 //   The unit is raw AVX2 - no CPUID dispatch, no MatrixASMDispatchSingle entry.
-//   A caller either knows its target or gates on AVXSupport (RTL cpu unit), as
-//   the tests do.
+//   A caller either knows its target or gates on AVX2: AVXSupport and
+//   AVX2Support from the RTL cpu unit (AVXSupport carries the OSXSAVE test), or
+//   CPUFeaturesSingle.IsAVXPresent, which is AVX2 plus that test.
 //
 // AVXVectorScale(Data, Count, Factor)
 //   Data   - contiguous, Count singles, modified in place (X := X * Factor).

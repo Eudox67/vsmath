@@ -30,6 +30,10 @@ The triangular entry points `...TUpperUnit` and `...T1StoreT1` raise
 - The assembler kernels are **x86_64 only**. On any other target the kernel
   units declare nothing and `MatrixASMDispatchSingle` still compiles and runs
   as a scalar-only build.
+- The `AVX*` units and `AVXFFT` use **AVX2** (`vbroadcastss` with a `ymm`
+  destination); `FMAVecConvolve` uses FMA3. `GetBestCPUInstrType` never selects
+  a level the CPU cannot execute, and the test suites skip themselves below the
+  level they need.
 - No external library dependencies. Running the test suite additionally needs
   `fcl-fpcunit` (ships with FPC).
 
