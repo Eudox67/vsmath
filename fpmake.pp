@@ -11,10 +11,9 @@ uses
 var
   P: TPackage;
 begin
-  with Installer do
   begin
-    P := AddPackage('vsmath');
-    P.Version := '0.1.0';
+    P := Installer.AddPackage('vsmath');
+    P.Version := '0.1.1';
     P.Author := 'vsmath Contributors';
     P.License := 'Apache-2.0';
     P.Description := 'Single-precision SIMD matrix/vector math for Free Pascal';
@@ -88,6 +87,6 @@ begin
     P.Targets.AddUnit('MatrixASMDispatchSingle.pas');
     P.Targets.AddUnit('MatrixConstSingle.pas');
 
-    Run;
+    Installer.Run;
   end;
 end.
