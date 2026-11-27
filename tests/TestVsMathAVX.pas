@@ -29,6 +29,8 @@ type
   private
     { True when the CPU can run the kernels; otherwise the test is ignored. }
     function AVXReady: Boolean;
+    procedure RunVarColumnCases(AMaxW, AMaxH: NativeInt;
+      const ADestStrides: array of NativeInt; ADestSlots: NativeInt);
   published
     procedure TestAbsAligned;
     procedure TestAddAligned;
@@ -631,62 +633,86 @@ begin
   end;
 end;
 
-procedure TvsmathAVXTests.TestVarColumn;
-const
-  cMaxW = 9;         { every width mod 4 class, plus the one column case }
-  cMaxH = 5;         { every height mod 4 class, plus height = 1 }
-  cDestSlots = 16;
+{ Every width and height class for the variance-only entry points, over a tight
+  and a padded destination stride. The destination is poisoned first, so an
+  untouched live slot, a write into the padding, or a write past the last column
+  fails the test. }
+procedure TvsmathAVXTests.RunVarColumnCases(AMaxW, AMaxH: NativeInt;
+  const ADestStrides: array of NativeInt; ADestSlots: NativeInt);
 var
   RawDest, RawRef, RawSrc: Pointer;
   Dest, Ref, Src: PSingle;
-  w, h, x, ui, srcStride, destStride, srcSlots: NativeInt;
+  w, h, x, k, ui, di, srcStride, srcSlots, destStride, slotsPerCol, liveSlots: NativeInt;
   Unbiased: Boolean;
 begin
-  if not AVXReady then
-    Exit;
   { a pitch wider than the live width proves srcLineWidth is honoured }
-  srcStride := (cMaxW + 3) * SizeOf(Single);
-  destStride := SizeOf(Single);
-  srcSlots := (srcStride div SizeOf(Single)) * cMaxH;
+  srcStride := (AMaxW + 3) * SizeOf(Single);
+  srcSlots := (srcStride div SizeOf(Single)) * AMaxH;
   Src := AllocSingles(srcSlots, RawSrc);
-  Ref := AllocSingles(cDestSlots, RawRef);
-  Dest := AllocSingles(cDestSlots, RawDest);
+  Ref := AllocSingles(ADestSlots, RawRef);
+  Dest := AllocSingles(ADestSlots, RawDest);
   try
     FillDet(Src, srcSlots, 5);
 
-    for w := 1 to cMaxW do
-      for h := 1 to cMaxH do
-        for ui := 0 to 1 do
-        begin
-          Unbiased := ui = 1;
+    for di := 0 to High(ADestStrides) do
+    begin
+      destStride := ADestStrides[di];
+      slotsPerCol := destStride div SizeOf(Single);
+      for w := 1 to AMaxW do
+        for h := 1 to AMaxH do
+          for ui := 0 to 1 do
+          begin
+            Unbiased := ui = 1;
+            RefVarColumn(Ref, destStride, Src, srcStride, w, h, Unbiased, False);
+            liveSlots := w * slotsPerCol;
 
-          RefVarColumn(Ref, destStride, Src, srcStride, w, h, Unbiased, False);
+            Poison(Dest, 0, ADestSlots - 1);
+            AVXMatrixVarColumnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+            for x := 0 to w - 1 do
+              AssertEquals(Format('VarColumn aligned w=%d h=%d x=%d ub=%d stride=%d',
+                [w, h, x, ui, destStride]), Ref[x * slotsPerCol],
+                Dest[x * slotsPerCol], cEps);
+            for x := 0 to w - 1 do
+              for k := 1 to slotsPerCol - 1 do
+                AssertEquals(Format('VarColumn aligned pad w=%d h=%d x=%d k=%d stride=%d',
+                  [w, h, x, k, destStride]), cPoison, Dest[x * slotsPerCol + k], 0);
+            AssertTrue(Format('VarColumn aligned tail pad w=%d h=%d ub=%d stride=%d',
+              [w, h, ui, destStride]), PadsIntact(Dest, liveSlots, ADestSlots - 1));
 
-          Poison(Dest, 0, cDestSlots - 1);
-          AVXMatrixVarColumnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
-          for x := 0 to w - 1 do
-            AssertEquals(Format('VarColumn aligned w=%d h=%d x=%d ub=%d',
-              [w, h, x, ui]), Ref[x], Dest[x], cEps);
-          AssertTrue(Format('VarColumn aligned pad w=%d h=%d ub=%d', [w, h, ui]),
-            PadsIntact(Dest, w, cDestSlots - 1));
-
-          Poison(Dest, 0, cDestSlots - 1);
-          AVXMatrixVarColumnUnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
-          for x := 0 to w - 1 do
-            AssertEquals(Format('VarColumn unaligned w=%d h=%d x=%d ub=%d',
-              [w, h, x, ui]), Ref[x], Dest[x], cEps);
-          AssertTrue(Format('VarColumn unaligned pad w=%d h=%d ub=%d', [w, h, ui]),
-            PadsIntact(Dest, w, cDestSlots - 1));
-        end;
+            Poison(Dest, 0, ADestSlots - 1);
+            AVXMatrixVarColumnUnAligned(Dest, destStride, Src, srcStride, w, h, Unbiased);
+            for x := 0 to w - 1 do
+              AssertEquals(Format('VarColumn unaligned w=%d h=%d x=%d ub=%d stride=%d',
+                [w, h, x, ui, destStride]), Ref[x * slotsPerCol],
+                Dest[x * slotsPerCol], cEps);
+            AssertTrue(Format('VarColumn unaligned tail pad w=%d h=%d ub=%d stride=%d',
+              [w, h, ui, destStride]), PadsIntact(Dest, liveSlots, ADestSlots - 1));
+          end;
+    end;
   finally
     FreeMem(RawDest); FreeMem(RawRef); FreeMem(RawSrc);
   end;
 end;
 
+procedure TvsmathAVXTests.TestVarColumn;
+const
+  cMaxW = 33;        { every width mod 8 and mod 4 class }
+  cMaxH = 9;         { every height mod 4 class, plus height = 1 }
+  cMaxStrideSlots = 3;
+  cDestSlots = cMaxW * cMaxStrideSlots + 4;
+  { 4 bytes is the tight destination, 12 bytes a padded one: the kernel has a
+    vector store path for the first and a lane scatter for the second }
+  cDestStrides: array[0..1] of NativeInt = (4, 12);
+begin
+  if not AVXReady then
+    Exit;
+  RunVarColumnCases(cMaxW, cMaxH, cDestStrides, cDestSlots);
+end;
+
 procedure TvsmathAVXTests.TestMeanVarColumn;
 const
-  cMaxW = 9;
-  cMaxH = 5;
+  cMaxW = 33;        { every width mod 8 and mod 4 class }
+  cMaxH = 9;         { every height mod 4 class, plus height = 1 }
 var
   RawDest, RawRef, RawSrc: Pointer;
   Dest, Ref, Src: PSingle;

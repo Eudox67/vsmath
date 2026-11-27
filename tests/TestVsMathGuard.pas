@@ -112,6 +112,14 @@ type
     procedure AssertTGuarded(const AName: string; ACall: TGuardCallT;
       const AWidths, AHeights: array of NativeInt;
       const AAlpha, ABeta: Single);
+    { The same for a column variance probe. }
+    procedure AssertVarGuarded(const AName: string; ACall: TGuardVarCall;
+      const AWidths, AHeights: array of NativeInt; AKind: TGuardVarKind);
+    procedure CallAVXVarColumn(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+    procedure CallAVXMeanVarColumn(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+    procedure CallVarReadPastRow(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+    procedure CallStridedFFT(AData: PSingle);
+    procedure CallStridedFFTOverread(AData: PSingle);
     { Runs one shape and returns the verdict, for the negative tests. }
     function VerdictOf(ACall: TGuardCall; AWidth, AHeight: NativeInt): TGuardVerdict;
     function AVXReady: Boolean;
@@ -138,6 +146,9 @@ type
     procedure TestAVXNormalizeNoOverRead;
     procedure TestDispatchNormalizeNoOverRead;
     procedure TestHarnessDetectsReduceOverrun;
+    procedure TestAVXVarColumnNoOverRead;
+    procedure TestHarnessDetectsVarOverrun;
+    procedure TestAVXFFTStridedNoOverRead;
     procedure TestSSECopyNoOverRun;
     procedure TestAVXCopyNoOverRun;
     procedure TestDispatchCopyNoOverRun;
@@ -157,7 +168,7 @@ implementation
 {$IFDEF UNIX}
 
 uses
-  SysUtils, cpu, BaseUnix,
+  SysUtils, cpu, BaseUnix, AVXFFT,
   MatrixASMDispatchSingle,
   AVXMatrixVectorMultOperationsSinglex64,
   ASMMatrixVectorMultOperationsSinglex64,
@@ -732,6 +743,122 @@ begin
     Ord(gvOk), Ord(RunGuardedReduce(@CallSSESumRow, 1, 1, grSumRow, Sig)));
   AssertEquals('the reference column sums were rejected by the harness',
     Ord(gvOk), Ord(RunGuardedReduce(@CallSSESumColumn, 1, 1, grSumColumn, Sig)));
+end;
+
+{ Column variance: the harness source is constant down every column, so each mean
+  is its column value and every variance is exactly zero - a bounds check that
+  does not depend on the order a kernel accumulates in. }
+procedure TvsmathGuardTests.CallAVXVarColumn(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+begin
+  AVXMatrixVarColumnUnAligned(ADest, SizeOf(Single), ASrc, AWidth * SizeOf(Single),
+    AWidth, AHeight, False);
+end;
+
+procedure TvsmathGuardTests.CallAVXMeanVarColumn(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+begin
+  AVXMatrixMeanVarColumnUnAligned(ADest, AWidth * SizeOf(Single), ASrc,
+    AWidth * SizeOf(Single), AWidth, AHeight, False);
+end;
+
+procedure TvsmathGuardTests.CallVarReadPastRow(ASrc, ADest: PSingle; AWidth, AHeight: NativeInt);
+begin
+  { one element past the last live one: the harness has to report it }
+  ADest[0] := ASrc[AWidth * AHeight];
+end;
+
+procedure TvsmathGuardTests.AssertVarGuarded(const AName: string;
+  ACall: TGuardVarCall; const AWidths, AHeights: array of NativeInt;
+  AKind: TGuardVarKind);
+var
+  wi, hi: Integer;
+  Sig: cint;
+  Verdict: TGuardVerdict;
+begin
+  for wi := 0 to High(AWidths) do
+    for hi := 0 to High(AHeights) do
+    begin
+      Verdict := RunGuardedVarColumn(ACall, AWidths[wi], AHeights[hi], AKind, Sig);
+      if Verdict = gvHarnessError then
+      begin
+        Ignore('guard page harness unavailable: ' + IntToStr(Sig));
+        Exit;
+      end;
+      AssertTrue(Format('%s: width %d, height %d -> %s (signal %d)',
+        [AName, AWidths[wi], AHeights[hi], GuardVerdictName(Verdict), Sig]),
+        Verdict = gvOk);
+    end;
+end;
+
+procedure TvsmathGuardTests.TestAVXVarColumnNoOverRead;
+const
+  { every width class around the eight and four lane blocks, and every height }
+  cWidths: array[0..9] of NativeInt = (1, 2, 3, 5, 7, 8, 9, 12, 16, 17);
+  cHeights: array[0..4] of NativeInt = (1, 2, 3, 4, 5);
+begin
+  if not AVXReady then
+    Exit;
+  AssertVarGuarded('AVXMatrixVarColumnUnAligned', @CallAVXVarColumn,
+    cWidths, cHeights, gvkVarColumn);
+  AssertVarGuarded('AVXMatrixMeanVarColumnUnAligned', @CallAVXMeanVarColumn,
+    cWidths, cHeights, gvkVarColumnWithMean);
+end;
+
+procedure TvsmathGuardTests.TestHarnessDetectsVarOverrun;
+var
+  Sig: cint;
+begin
+  { without these the sweep above could pass while watching nothing }
+  AssertEquals('a variance kernel reading one element past the matrix was not detected',
+    Ord(gvOutOfBounds), Ord(RunGuardedVarColumn(@CallVarReadPastRow, 5, 3, gvkVarColumn, Sig)));
+  AssertEquals('the reference variance sweep was rejected by the harness',
+    Ord(gvOk), Ord(RunGuardedVarColumn(@CallAVXVarColumn, 1, 1, gvkVarColumn, Sig)));
+  AssertEquals('the reference mean + variance sweep was rejected by the harness',
+    Ord(gvOk), Ord(RunGuardedVarColumn(@CallAVXMeanVarColumn, 1, 1, gvkVarColumnWithMean, Sig)));
+end;
+
+{ The strided FFT: three blocks of eight complex pairs, two singles of padding
+  per block, and the last block ending flush against a guard page. The values are
+  pinned by tests/TestVsMathFFT.pas; this is about the final block's bounds. }
+const
+  cGuardFFTN = 8;
+  cGuardFFTRows = 3;
+  cGuardFFTPitchSlots = 2 * cGuardFFTN + 2;
+
+procedure TvsmathGuardTests.CallStridedFFT(AData: PSingle);
+begin
+  AVXFFT_ExecuteStrided(AData, cGuardFFTPitchSlots * SizeOf(Single),
+    cGuardFFTRows, cGuardFFTN, False);
+end;
+
+procedure TvsmathGuardTests.CallStridedFFTOverread(AData: PSingle);
+begin
+  { one element past the last block: the harness has to report it }
+  AData[(cGuardFFTRows - 1) * cGuardFFTPitchSlots + 2 * cGuardFFTN] := 0;
+end;
+
+procedure TvsmathGuardTests.TestAVXFFTStridedNoOverRead;
+var
+  Sig: cint;
+  Verdict: TGuardVerdict;
+begin
+  if not AVXReady then
+    Exit;
+
+  Verdict := RunGuardedStridedFFT(@CallStridedFFT, cGuardFFTN, cGuardFFTRows,
+    cGuardFFTPitchSlots * SizeOf(Single), Sig);
+  if Verdict = gvHarnessError then
+  begin
+    Ignore('guard page harness unavailable: ' + IntToStr(Sig));
+    Exit;
+  end;
+  AssertTrue(Format('strided FFT -> %s (signal %d)',
+    [GuardVerdictName(Verdict), Sig]), Verdict = gvOk);
+
+  { without this the case above could pass while watching nothing }
+  AssertEquals('a strided FFT overrunning the last block was not detected',
+    Ord(gvOutOfBounds),
+    Ord(RunGuardedStridedFFT(@CallStridedFFTOverread, cGuardFFTN, cGuardFFTRows,
+      cGuardFFTPitchSlots * SizeOf(Single), Sig)));
 end;
 
 procedure TvsmathGuardTests.TestDispatchSumNoOverRead;

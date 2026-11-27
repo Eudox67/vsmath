@@ -32,6 +32,8 @@ type
     procedure TestInverseReconstructsDelta;
     procedure TestBatchedRows;
     procedure TestBatchRowStride;
+    procedure TestStridedBatch;
+    procedure TestStridedRejectsBadStride;
     procedure TestVectorScaleContract;
     procedure TestSizeSweep;
     procedure TestNonPowerOfTwoRejected;
@@ -297,6 +299,97 @@ begin
 
   for i := cRows * cN * 2 to High(Buf) do
     AssertEquals('write past the last row at ' + IntToStr(i), cPoison, Buf[i], 0);
+end;
+
+// The strided entry point: two blocks a pitch apart, with padding between them
+// and behind the last one. Each block has to match its own DFT and every padding
+// element has to survive untouched.
+procedure TvsmathFFTTests.TestStridedBatch;
+const
+  cN = 8;
+  cRows = 2;
+  cPitchSlots = 2 * cN + 3;   { three floats of padding per block }
+  cTail = 8;
+  cPoison = 1.0e6;
+var
+  Buf, Orig, Want: TSingleArr;
+  i, r, total: Integer;
+begin
+  if not AVXReady then
+    Exit;
+
+  total := (cRows - 1) * cPitchSlots + 2 * cN + cTail;
+  SetLength(Buf, total);
+  SetLength(Want, 2 * cN);
+  for i := 0 to High(Buf) do
+    Buf[i] := cPoison;
+
+  for i := 0 to 2 * cN - 1 do
+  begin
+    Buf[i] := ((i * 3) mod 7 - 3) * 0.5;
+    Buf[cPitchSlots + i] := ((i * 5) mod 5 - 2) * 0.25;
+  end;
+  Orig := Copy(Buf);
+
+  AVXFFT_ExecuteStrided(@Buf[0], cPitchSlots * SizeOf(Single), cRows, cN, False);
+
+  for r := 0 to cRows - 1 do
+  begin
+    RefDFT(@Orig[r * cPitchSlots], cN, False, @Want[0]);
+    CheckBins(Format('strided row %d', [r]), @Buf[r * cPitchSlots], @Want[0], cN);
+  end;
+
+  for i := 2 * cN to cPitchSlots - 1 do
+    AssertEquals('strided padding at ' + IntToStr(i), cPoison, Buf[i], 0);
+  for i := cPitchSlots + 2 * cN to High(Buf) do
+    AssertEquals('strided padding/tail at ' + IntToStr(i), cPoison, Buf[i], 0);
+end;
+
+// A stride shorter than the transform would overlap the blocks, and one that is
+// not a whole number of singles cannot address them: both must raise, while an
+// exactly packed stride has to agree with the contiguous entry point.
+procedure TvsmathFFTTests.TestStridedRejectsBadStride;
+const
+  cN = 8;
+  cRows = 2;
+var
+  Buf, Contig, Want: TSingleArr;
+  i, blockSlots: Integer;
+
+  procedure ExpectRaise(AStride: NativeInt; const AWhat: string);
+  var
+    Raised: Boolean;
+  begin
+    Raised := False;
+    try
+      AVXFFT_ExecuteStrided(@Buf[0], AStride, cRows, cN, False);
+    except
+      on E: EArgumentException do
+        Raised := True;
+    end;
+    AssertTrue(AWhat + ' must raise EArgumentException', Raised);
+  end;
+
+begin
+  if not AVXReady then
+    Exit;
+
+  blockSlots := 2 * cN;
+  SetLength(Buf, cRows * blockSlots);
+  SetLength(Contig, cRows * blockSlots);
+  SetLength(Want, blockSlots);
+  for i := 0 to High(Buf) do
+    Buf[i] := ((i * 3) mod 7 - 3) * 0.5;
+  Contig := Copy(Buf);
+
+  ExpectRaise((blockSlots - 1) * SizeOf(Single), 'a stride shorter than the transform');
+  ExpectRaise(blockSlots * SizeOf(Single) + 2, 'a stride that is not a multiple of 4');
+
+  { an exactly packed stride is the contiguous call }
+  AVXFFT_ExecuteStrided(@Buf[0], blockSlots * SizeOf(Single), cRows, cN, False);
+  AVX_FFT_Execute(@Contig[0], cRows, cN, False);
+  for i := 0 to High(Buf) do
+    AssertEquals('packed stride at ' + IntToStr(i), Contig[i], Buf[i], 0);
 end;
 
 // AVXVectorScale: in place, any length (32 float blocks + scalar tail), any

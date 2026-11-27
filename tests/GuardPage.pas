@@ -135,6 +135,43 @@ type
 function RunGuardedRank1(ACall : TGuardRank1Call; AWidth, AHeight : NativeInt;
   const AAlpha : Single; out ASignal : cint) : TGuardVerdict;
 
+type
+  { A strided transform under test. AData is the first block; the closure that
+    wraps it knows the row count, the block size and the pitch. }
+  TGuardFFTCall = procedure(AData : PSingle) of object;
+
+{ Runs ACall on one mapping whose last block ends flush against a PROT_NONE page:
+  ARows blocks of 2*AN singles, ARowStrideBytes apart, so the mapping is
+  (ARows - 1) * ARowStrideBytes + 2*AN*sizeof(Single) bytes long. There is no
+  value comparison - the values are pinned by tests/TestVsMathFFT.pas - this
+  reports only whether the call stayed inside the mapping, which is where a
+  kernel that treats the padding as data or over-reads the final block dies. }
+function RunGuardedStridedFFT(ACall : TGuardFFTCall; AN, ARows : NativeInt;
+  ARowStrideBytes : NativeInt; out ASignal : cint) : TGuardVerdict;
+
+type
+  { Which column reduction a guarded variance call performs. }
+  TGuardVarKind = (gvkVarColumn, gvkVarColumnWithMean);
+
+  { A column variance under test. ASrc is AHeight rows of AWidth elements,
+    tightly packed. ADest holds AWidth elements for gvkVarColumn and 2 * AWidth
+    for gvkVarColumnWithMean - the mean row first, then the variance row. }
+  TGuardVarCall = procedure(ASrc, ADest : PSingle;
+    AWidth, AHeight : NativeInt) of object;
+
+{ The value of column AX in the guarded variance source: (AX mod 5) - 2. The
+  source is constant down each column, so every mean is exact and every variance
+  is exactly zero whatever order a kernel adds in. }
+function GuardColumnValue(AX : NativeInt) : Single;
+
+{ Runs a column variance on two buffers that both end flush against a PROT_NONE
+  page and requires every variance to be zero and - for gvkVarColumnWithMean -
+  every mean to be the value of its column. A bounds check, not a rounding test:
+  the numeric contract is pinned by TestVarColumn, which compares against a
+  reference over exactly representable data. }
+function RunGuardedVarColumn(ACall : TGuardVarCall; AWidth, AHeight : NativeInt;
+  AKind : TGuardVarKind; out ASignal : cint) : TGuardVerdict;
+
 {$ENDIF}
 
 implementation
@@ -670,6 +707,229 @@ begin
       if ADest[y * AWidth + x] <> Expected then
         Result := False;
     end;
+end;
+
+function GuardColumnValue(AX : NativeInt) : Single;
+begin
+  Result := (AX mod 5) - 2;
+end;
+
+var
+  gFFTCall : TGuardFFTCall;
+  gFFTData : PSingle;
+
+procedure InvokeFFTCall;
+begin
+  gFFTCall(gFFTData);
+end;
+
+function RunGuardedStridedFFT(ACall : TGuardFFTCall; AN, ARows : NativeInt;
+  ARowStrideBytes : NativeInt; out ASignal : cint) : TGuardVerdict;
+var
+  DataMap : Pointer;
+  DataSize, Bytes : PtrUInt;
+  Data : PSingle;
+  pid : TPid;
+  st, rc : cint;
+  act : SigActionRec;
+  i : PtrUInt;
+begin
+  ASignal := 0;
+  Result := gvHarnessError;
+  if (ACall = nil) or (AN < 2) or (ARows < 1) then Exit;
+  if ARowStrideBytes < AN * 2 * SizeOf(Single) then Exit;
+
+  Bytes := PtrUInt(ARows - 1) * PtrUInt(ARowStrideBytes) +
+    PtrUInt(AN * 2 * SizeOf(Single));
+  if not MapFlush(Bytes, Data, DataMap, DataSize) then Exit;
+
+  try
+    for i := 0 to (Bytes div SizeOf(Single)) - 1 do
+      Data[i] := Single((i mod 7) - 3) * 0.25;
+
+    gFFTCall := ACall;
+    gFFTData := Data;
+
+    pid := fpFork;
+    if pid = 0 then
+    begin
+      FillChar(act, SizeOf(act), 0);        { sa_handler = nil = SIG_DFL }
+      fpsigaction(SIGSEGV, @act, nil);
+      fpsigaction(SIGBUS, @act, nil);
+      try
+        InvokeFFTCall;
+      except
+        LibcExit(cException);
+      end;
+      LibcExit(0);
+    end;
+
+    if pid < 0 then
+      Exit(gvHarnessError);
+
+    st := 0;
+    repeat
+      rc := fpWaitPid(pid, @st, 0);
+    until (rc = pid) or (rc < 0);
+    if rc < 0 then
+      Exit(gvHarnessError);
+
+    if WIFSIGNALED(st) then
+    begin
+      ASignal := WTERMSIG(st);
+      if (ASignal = SIGSEGV) or (ASignal = SIGBUS) then
+        Result := gvOutOfBounds
+      else
+        Result := gvHarnessError;
+    end
+    else if WIFEXITED(st) then
+    begin
+      ASignal := WEXITSTATUS(st);
+      case ASignal of
+        0            : Result := gvOk;
+        cWrongValues : Result := gvWrongValues;
+        cException   : Result := gvException;
+      else
+        Result := gvHarnessError;
+      end;
+    end;
+  finally
+    fpmunmap(DataMap, DataSize);
+  end;
+end;
+
+var
+  gVarCall   : TGuardVarCall;
+  gVarSrc    : PSingle;
+  gVarDest   : PSingle;
+  gVarWidth  : NativeInt;
+  gVarHeight : NativeInt;
+
+procedure InvokeVarCall;
+begin
+  gVarCall(gVarSrc, gVarDest, gVarWidth, gVarHeight);
+end;
+
+function CompareVarColumn(AWidth : NativeInt; ADest : PSingle;
+  AKind : TGuardVarKind) : Boolean;
+var
+  x : NativeInt;
+begin
+  Result := True;
+  for x := 0 to AWidth - 1 do
+  begin
+    if AKind = gvkVarColumn then
+    begin
+      if ADest[x] <> 0 then
+        Result := False;
+    end
+    else
+    begin
+      if ADest[x] <> GuardColumnValue(x) then
+        Result := False;
+      if ADest[AWidth + x] <> 0 then
+        Result := False;
+    end;
+  end;
+end;
+
+function RunGuardedVarColumn(ACall : TGuardVarCall; AWidth, AHeight : NativeInt;
+  AKind : TGuardVarKind; out ASignal : cint) : TGuardVerdict;
+const
+  { anything the kernel did not write keeps this value and fails the compare }
+  cPoison : Single = 1.0e6;
+var
+  SrcMap, DstMap : Pointer;
+  SrcSize, DstSize : PtrUInt;
+  Src, Dst : PSingle;
+  DstCount : NativeInt;
+  pid : TPid;
+  st, rc : cint;
+  act : SigActionRec;
+  x, y : NativeInt;
+begin
+  ASignal := 0;
+  Result := gvHarnessError;
+  if (ACall = nil) or (AWidth <= 0) or (AHeight <= 0) then Exit;
+
+  if AKind = gvkVarColumn then
+    DstCount := AWidth
+  else
+    DstCount := 2 * AWidth;
+
+  if not MapFlush(AWidth * AHeight * SizeOf(Single), Src, SrcMap, SrcSize) then Exit;
+  if not MapFlush(DstCount * SizeOf(Single), Dst, DstMap, DstSize) then
+  begin
+    fpmunmap(SrcMap, SrcSize);
+    Exit;
+  end;
+
+  try
+    for y := 0 to AHeight - 1 do
+      for x := 0 to AWidth - 1 do
+        Src[y * AWidth + x] := GuardColumnValue(x);
+    for x := 0 to DstCount - 1 do
+      Dst[x] := cPoison;
+
+    gVarCall := ACall;
+    gVarSrc := Src;
+    gVarDest := Dst;
+    gVarWidth := AWidth;
+    gVarHeight := AHeight;
+
+    pid := fpFork;
+    if pid = 0 then
+    begin
+      FillChar(act, SizeOf(act), 0);        { sa_handler = nil = SIG_DFL }
+      fpsigaction(SIGSEGV, @act, nil);
+      fpsigaction(SIGBUS, @act, nil);
+      try
+        InvokeVarCall;
+      except
+        LibcExit(cException);
+      end;
+      try
+        if not CompareVarColumn(AWidth, Dst, AKind) then
+          LibcExit(cWrongValues);
+      except
+        LibcExit(cException);
+      end;
+      LibcExit(0);
+    end;
+
+    if pid < 0 then
+      Exit(gvHarnessError);
+
+    st := 0;
+    repeat
+      rc := fpWaitPid(pid, @st, 0);
+    until (rc = pid) or (rc < 0);
+    if rc < 0 then
+      Exit(gvHarnessError);
+
+    if WIFSIGNALED(st) then
+    begin
+      ASignal := WTERMSIG(st);
+      if (ASignal = SIGSEGV) or (ASignal = SIGBUS) then
+        Result := gvOutOfBounds
+      else
+        Result := gvHarnessError;
+    end
+    else if WIFEXITED(st) then
+    begin
+      ASignal := WEXITSTATUS(st);
+      case ASignal of
+        0            : Result := gvOk;
+        cWrongValues : Result := gvWrongValues;
+        cException   : Result := gvException;
+      else
+        Result := gvHarnessError;
+      end;
+    end;
+  finally
+    fpmunmap(SrcMap, SrcSize);
+    fpmunmap(DstMap, DstSize);
+  end;
 end;
 
 function RunGuardedNormalize(ACall : TGuardNormCall; AWidth, AHeight : NativeInt;

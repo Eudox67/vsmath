@@ -49,6 +49,15 @@ type
 //   Count  - number of FLOATS, not complex pairs. Count <= 0 returns at once.
 //   Factor - broadcast to every element.
 //   Any alignment and any length: 32 float blocks plus a scalar tail. Raw AVX2.
+//
+// AVXFFT_ExecuteStrided(Data, RowStrideBytes, BatchSize, N, Inverse)
+//   The same transform as AVX_FFT_Execute, for a batch whose blocks are a pitch
+//   apart instead of packed: block b starts at Data + b * RowStrideBytes, so the
+//   rows of a padded tensor can be transformed in place without a scratch copy.
+//   Every guarantee above applies unchanged, and the padding between blocks is
+//   never read or written. RowStrideBytes must be a multiple of sizeof(Single)
+//   and at least 2*N*sizeof(Single); anything else raises EArgumentException
+//   instead of overlapping the blocks.
 // ---------------------------------------------------------------------------
 
 // Core execution entry point
@@ -56,6 +65,14 @@ type
 // BatchSize: Number of rows to process
 // N: FFT Size (Complex pairs per row). Total floats per row = 2*N
 procedure AVX_FFT_Execute(Data: PSingle; BatchSize, N: Integer; Inverse: Boolean);
+
+// The same transform, with the blocks of a batch a pitch apart instead of packed:
+// block b starts at Data + b * RowStrideBytes. Any padding between the blocks is
+// left untouched. RowStrideBytes has to be at least 2*N*sizeof(Single) and a
+// multiple of sizeof(Single); anything else raises EArgumentException rather
+// than letting the blocks overlap.
+procedure AVXFFT_ExecuteStrided(Data: PSingle; RowStrideBytes: NativeInt;
+  BatchSize, N: Integer; Inverse: Boolean);
 
 // Helper: Vector * Scalar multiplication
 procedure AVXVectorScale(Data: PSingle; Count: NativeInt; Factor: Single); assembler;
@@ -246,7 +263,11 @@ end;
 // ----------------------------------------------------------------------
 // FFT Driver
 // ----------------------------------------------------------------------
-procedure AVX_FFT_Execute(Data: PSingle; BatchSize, N: Integer; Inverse: Boolean);
+
+// The shared body of both public entry points: the only thing the strided
+// variant changes is how far the next block is, so it is a parameter here.
+procedure AVXFFTExecuteCore(Data: PSingle; RowStrideBytes: NativeInt;
+  BatchSize, N: Integer; Inverse: Boolean);
 var
   MainTwiddles, PackedTwiddles: TSingleDynArray;
   PermTable: array of Integer;
@@ -340,9 +361,36 @@ begin
       AVXVectorScale(pDataRow, N * 2, ScaleFactor);
     end;
 
-    Inc(pDataRow, N * 2);
+    pDataRow := PSingle(PByte(pDataRow) + RowStrideBytes);
   end;
 end;
+
+procedure AVX_FFT_Execute(Data: PSingle; BatchSize, N: Integer; Inverse: Boolean);
+begin
+  if N < 2 then Exit;
+  AVXFFTExecuteCore(Data, NativeInt(N) * 2 * SizeOf(Single), BatchSize, N, Inverse);
+end;
+
+procedure AVXFFT_ExecuteStrided(Data: PSingle; RowStrideBytes: NativeInt;
+  BatchSize, N: Integer; Inverse: Boolean);
+var
+  BlockBytes: NativeInt;
+begin
+  if N < 2 then Exit;
+
+  BlockBytes := NativeInt(N) * 2 * SizeOf(Single);
+  if RowStrideBytes < BlockBytes then
+    raise EArgumentException.CreateFmt(
+      'AVXFFT_ExecuteStrided: row stride %d bytes is shorter than the %d byte transform',
+      [RowStrideBytes, BlockBytes]);
+  if (RowStrideBytes mod SizeOf(Single)) <> 0 then
+    raise EArgumentException.CreateFmt(
+      'AVXFFT_ExecuteStrided: row stride %d is not a multiple of %d bytes',
+      [RowStrideBytes, SizeOf(Single)]);
+
+  AVXFFTExecuteCore(Data, RowStrideBytes, BatchSize, N, Inverse);
+end;
+
 
 {$ENDIF}
 

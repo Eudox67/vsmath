@@ -7,7 +7,7 @@
 ![Precision](https://img.shields.io/badge/Precision-Float32-blueviolet)
 ![SIMD](https://img.shields.io/badge/SIMD-SSE_%7C_AVX_%7C_FMA-007EC6)
 ![Dependencies](https://img.shields.io/badge/Dependencies-None-teal)
-![Tests](https://img.shields.io/badge/FPCUnit-136_tests-brightgreen)
+![Tests](https://img.shields.io/badge/FPCUnit-141_tests-brightgreen)
 
 **vsmath** is a SIMD matrix and vector math library for Free Pascal
 (`{$mode objfpc}`) that targets **32-bit single precision (Float32)**. It is
@@ -16,7 +16,7 @@ precision end to end (no double round trips), widths and strides are byte
 counts, and every routine is inline x86 assembler behind a small Pascal API.
 
 All 44 units compile on `x86_64-linux` (`fpmake compile`); the SSE and AVX 
-kernels are covered by a 136 test fpcunit suite, all green and heap-leak clean, 
+kernels are covered by a 141 test fpcunit suite, all green and heap-leak clean, 
 including guard-page checks for the matrix-vector, transposed matrix-vector, rank-1 
 and copy families. The public entry points in `MatrixASMDispatchSingle` take any 
 width, height and stride - no parity or alignment argument ever reaches the caller. 
@@ -141,12 +141,12 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 |---|---|---|---|
 | min/max, abs-min/abs-max | `ASMMatrixMinMaxOperationsSinglex64` | yes | yes |
 | scale / add-scale / elementwise add | `ASMMatrixScaleOperationsSinglex64`, `ASMMatrixAddSubOperationsSinglex64` | yes | yes |
-| mean, variance | `ASMMatrixMeanOperationsSinglex64`, `AVXMatrixMeanOperationsSinglex64` (incl. the column variance and mean+variance pair) | yes | yes |
+| mean, variance | `ASMMatrixMeanOperationsSinglex64`, `AVXMatrixMeanOperationsSinglex64` (column variance and the mean+variance pair are vector kernels, guard page tested) | yes | yes |
 | dot product | `ASMMatrixVectorMultOperationsSinglex64` | yes | yes |
 | const helpers | `MatrixConstSingle` | yes | yes |
 | abs, rotations | `ASMMatrixAbsOperationsSinglex64`, `ASMMatrixRotationsSinglex64` | yes | yes |
 | sqrt, sum, cumsum/diff, norm, convolve, distance, mult, move | `ASM*Singlex64` | yes | convolve yes, rest no |
-| FFT (radix-2, power-of-two sizes) | `AVXFFT` | yes | yes (`tests/TestVsMathFFT.pas`, against a DFT reference) |
+| FFT (radix-2, power-of-two sizes; packed and strided batches) | `AVXFFT` | yes | yes (`tests/TestVsMathFFT.pas`, against a DFT reference; guard page tested) |
 | transpose | `ASMMatrixTransposeOperationsSinglex64` | yes | yes (8 entry points, inplace) |
 | AVX abs / add / sub / scale / add-scale / elementwise mult+div / sqrt | `AVX*Singlex64` | yes | yes |
 | AVX sum-column, mean-row, variance-row, norm2, min/max | `AVX*Singlex64` | yes | yes |
@@ -163,7 +163,7 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 ## Tests
 
 ```bash
-./tests/run_tests.sh              # build + run: 136 tests (23 SSE + 45 AVX/SSE + 30 dispatch + 29 guard page + 9 FFT)
+./tests/run_tests.sh              # build + run: 141 tests (23 SSE + 45 AVX/SSE + 30 dispatch + 32 guard page + 11 FFT)
 fpc fpmake.pp && ./fpmake compile # packaging build: all 44 units
 ```
 

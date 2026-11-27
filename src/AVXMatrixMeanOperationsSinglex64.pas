@@ -731,80 +731,424 @@ end;
 // caller can reproduce every value bit for bit. unbiased divides by height - 1
 // (clamped to 1), otherwise by height.
 //
-// These four entry points used to be inline assembler carried over from the
-// double precision original. In single precision that lane geometry is wrong by
-// a factor of two - the 32 byte block sums eight columns while the loop counter
-// advanced four - so the block loop covered the matrix twice (a read and a write
-// past the last column), the tail dropped the last column for width mod 4 = 3,
-// and the biased branch of the last column jumped to a label of the two column
-// block (a 16 byte store into a one element slot). Their bodies are scalar now,
-// pending a vector kernel written against this contract with guard page tests;
-// nothing in MatrixASMDispatchSingle, the tests or FIRE calls them.
+// The bodies are vector kernels written against this contract. The versions
+// they replace were inline assembler carried over from the double precision
+// original, and kept its lane geometry: the 32 byte block summed eight columns
+// while the loop counter advanced four, so the block loop covered the matrix
+// twice (a read and a write past the last column), the tail dropped the last
+// column for width mod 4 = 3, and the biased branch of the last column jumped
+// to a label of the two column block (a 16 byte store into a one element
+// slot). Nothing in MatrixASMDispatchSingle or FIRE calls these entry points.
 
-procedure VarColumnKernel(dest : PSingle; const destLineWidth : NativeInt;
-  Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt;
-  unbiased, withMean : Boolean);
-var
-  x, y : NativeInt;
-  pb : PByte;
-  Sum, Mean, Acc, v, Divisor : Single;
-begin
-  if (width <= 0) or (height <= 0) then
-    exit;
+procedure AVXVarColumnKernel(dest : PSingle; const destLineWidth : NativeInt;
+  Src : PSingle; const srcLineWidth : NativeInt;
+  {$ifdef UNIX}unixWidth, unixHeight{$else}width, height{$endif} : NativeInt;
+  unbiased : Boolean); assembler;
+// rcx = dest, rdx = destLineWidth, r8 = Src, r9 = srcLineWidth
+//
+// dest is stepped by destLineWidth per column, so a padded destination works.
+// Two passes per block - the mean, then the squared deviations - with the rows
+// walked top down in both, which is what keeps every value bit identical to the
+// scalar reference. Eight columns per block, then four, then one.
+var iWidth, iHeight, iRSI, iRDI : NativeInt;
+    {$ifdef UNIX}
+    width : NativeInt;
+    height : NativeInt;
+    {$endif}
+    tmp : single;
+asm
+   {$IFDEF UNIX}
+   mov width, r8;
+   mov height, r9;
+   mov r8, rdx;
+   mov r9, rcx;
+   mov rcx, rdi;
+   mov rdx, rsi;
+   {$ENDIF}
 
-  for x := 0 to width - 1 do
-  begin
-    // pass 1: the column mean
-    Sum := 0;
-    pb := PByte(Src) + x * SizeOf(Single);
-    for y := 0 to height - 1 do
-    begin
-      Sum := Sum + PSingle(pb)^;
-      inc(pb, srcLineWidth);
-    end;
-    Mean := Sum / height;
+   mov iRSI, rsi;
+   mov iRDI, rdi;
 
-    // pass 2: the squared deviations
-    Acc := 0;
-    pb := PByte(Src) + x * SizeOf(Single);
-    for y := 0 to height - 1 do
-    begin
-      v := PSingle(pb)^ - Mean;
-      Acc := Acc + v * v;
-      inc(pb, srcLineWidth);
-    end;
+   mov rax, width;
+   mov iWidth, rax;
+   mov rax, height;
+   mov iHeight, rax;
 
-    if unbiased then
-    begin
-      Divisor := height - 1;
-      if Divisor < 1 then
-        Divisor := 1;
-      Acc := Acc / Divisor;
-    end
-    else
-      Acc := Acc / height;
+   test rax, rax;
+   jle @@done;
+   mov rax, iWidth;
+   test rax, rax;
+   jle @@done;
 
-    if withMean then
-    begin
-      // the mean row is contiguous; the variance row starts one destLineWidth on
-      dest[x] := Mean;
-      dest[x + (destLineWidth div SizeOf(Single))] := Acc;
-    end
-    else
-      dest[(x * destLineWidth) div SizeOf(Single)] := Acc;
-  end;
+   // ymm5 := height, the mean divides every column sum by it
+   mov rax, iHeight;
+   cvtsi2ss xmm3, rax;
+   lea rax, tmp;
+   vmovss [rax], xmm3;
+   vbroadcastss ymm5, [rax];
+
+   // ymm4 := the variance divisor: height - 1 clamped to 1, or height
+   cmp unbiased, 0;
+   jz @@biased;
+       mov rax, iHeight;
+       dec rax;
+       cmp rax, 1;
+       jge @@haveDiv;
+       mov rax, 1;
+       @@haveDiv:
+       cvtsi2ss xmm3, rax;
+       jmp @@divReady;
+   @@biased:
+       mov rax, iHeight;
+       cvtsi2ss xmm3, rax;
+   @@divReady:
+   lea rax, tmp;
+   vmovss [rax], xmm3;
+   vbroadcastss ymm4, [rax];
+
+   mov rsi, rcx;             // one output element per column
+   mov r11, iWidth;          // columns still to do
+   xor r10, r10;             // byte offset of the current block in a row
+
+   @@block8:
+   cmp r11, 8;
+   jl @@block4;
+
+       // pass 1: the mean of eight columns
+       vxorps ymm1, ymm1, ymm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum8:
+           vmovups ymm3, [rax];
+           vaddps ymm1, ymm1, ymm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@sum8;
+       vdivps ymm1, ymm1, ymm5;
+
+       // pass 2: the squared deviations
+       vxorps ymm2, ymm2, ymm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev8:
+           vmovups ymm3, [rax];
+           vsubps ymm3, ymm3, ymm1;
+           vmulps ymm3, ymm3, ymm3;
+           vaddps ymm2, ymm2, ymm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev8;
+       vdivps ymm2, ymm2, ymm4;
+
+       cmp rdx, 4;
+       jne @@scatter8;
+           vmovups [rsi], ymm2;
+           add rsi, 32;
+           jmp @@next8;
+       @@scatter8:
+           vextractf128 xmm0, ymm2, 1;
+           vmovss [rsi], xmm2;
+           add rsi, rdx;
+           vshufps xmm3, xmm2, xmm2, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vmovss [rsi], xmm0;
+           add rsi, rdx;
+           vshufps xmm3, xmm0, xmm0, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+       @@next8:
+       add r10, 32;
+       sub r11, 8;
+   jmp @@block8;
+
+   @@block4:
+   cmp r11, 4;
+   jl @@tailloop;
+
+       vxorps xmm1, xmm1, xmm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum4:
+           vmovups xmm3, [rax];
+           vaddps xmm1, xmm1, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@sum4;
+       vdivps xmm1, xmm1, xmm5;
+
+       vxorps xmm2, xmm2, xmm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev4:
+           vmovups xmm3, [rax];
+           vsubps xmm3, xmm3, xmm1;
+           vmulps xmm3, xmm3, xmm3;
+           vaddps xmm2, xmm2, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev4;
+       vdivps xmm2, xmm2, xmm4;
+
+       cmp rdx, 4;
+       jne @@scatter4;
+           vmovups [rsi], xmm2;
+           add rsi, 16;
+           jmp @@next4;
+       @@scatter4:
+           vmovss [rsi], xmm2;
+           add rsi, rdx;
+           vshufps xmm3, xmm2, xmm2, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+           vshufps xmm3, xmm3, xmm3, $39;
+           vmovss [rsi], xmm3;
+           add rsi, rdx;
+       @@next4:
+       add r10, 16;
+       sub r11, 4;
+
+   @@tailloop:
+   test r11, r11;
+   jz @@done;
+
+       vxorps xmm1, xmm1, xmm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum1:
+           vaddss xmm1, xmm1, [rax];
+           add rax, r9;
+       dec rdi;
+       jnz @@sum1;
+       vdivss xmm1, xmm1, xmm5;
+
+       vxorps xmm2, xmm2, xmm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev1:
+           vmovss xmm3, [rax];
+           vsubss xmm3, xmm3, xmm1;
+           vmulss xmm3, xmm3, xmm3;
+           vaddss xmm2, xmm2, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev1;
+       vdivss xmm2, xmm2, xmm4;
+
+       vmovss [rsi], xmm2;
+       add rsi, rdx;
+       add r10, 4;
+   dec r11;
+   jnz @@tailloop;
+
+   @@done:
+   vzeroupper;
+   mov rsi, iRSI;
+   mov rdi, iRDI;
 end;
 
-// Forwarders: the names differ only in the mean/variance pair. Aligned and
-// unaligned are the same scalar body - there is no aligned load left to select.
+procedure AVXMeanVarColumnKernel(dest : PSingle; const destLineWidth : NativeInt;
+  Src : PSingle; const srcLineWidth : NativeInt;
+  {$ifdef UNIX}unixWidth, unixHeight{$else}width, height{$endif} : NativeInt;
+  unbiased : Boolean); assembler;
+// rcx = dest (mean row), rdx = destLineWidth (pitch to the variance row),
+// r8 = Src, r9 = srcLineWidth
+//
+// The mean row is contiguous at dest[x]; the variance row has the same shape one
+// destLineWidth further on. Eight columns per block, then four, then one, and
+// the rows are walked top down in both passes so every value matches the scalar
+// reference bit for bit.
+var iWidth, iHeight, iRSI, iRDI : NativeInt;
+    {$ifdef UNIX}
+    width : NativeInt;
+    height : NativeInt;
+    {$endif}
+    tmp : single;
+asm
+   {$IFDEF UNIX}
+   mov width, r8;
+   mov height, r9;
+   mov r8, rdx;
+   mov r9, rcx;
+   mov rcx, rdi;
+   mov rdx, rsi;
+   {$ENDIF}
+
+   mov iRSI, rsi;
+   mov iRDI, rdi;
+
+   mov rax, width;
+   mov iWidth, rax;
+   mov rax, height;
+   mov iHeight, rax;
+
+   test rax, rax;
+   jle @@done;
+   mov rax, iWidth;
+   test rax, rax;
+   jle @@done;
+
+   // ymm5 := height
+   mov rax, iHeight;
+   cvtsi2ss xmm3, rax;
+   lea rax, tmp;
+   vmovss [rax], xmm3;
+   vbroadcastss ymm5, [rax];
+
+   // ymm4 := the variance divisor
+   cmp unbiased, 0;
+   jz @@biased;
+       mov rax, iHeight;
+       dec rax;
+       cmp rax, 1;
+       jge @@haveDiv;
+       mov rax, 1;
+       @@haveDiv:
+       cvtsi2ss xmm3, rax;
+       jmp @@divReady;
+   @@biased:
+       mov rax, iHeight;
+       cvtsi2ss xmm3, rax;
+   @@divReady:
+   lea rax, tmp;
+   vmovss [rax], xmm3;
+   vbroadcastss ymm4, [rax];
+
+   lea rsi, [rcx + rdx];     // the variance row starts one destLineWidth on
+   mov r11, iWidth;
+   xor r10, r10;
+
+   @@block8:
+   cmp r11, 8;
+   jl @@block4;
+
+       vxorps ymm1, ymm1, ymm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum8:
+           vmovups ymm3, [rax];
+           vaddps ymm1, ymm1, ymm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@sum8;
+       vdivps ymm1, ymm1, ymm5;
+
+       vxorps ymm2, ymm2, ymm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev8:
+           vmovups ymm3, [rax];
+           vsubps ymm3, ymm3, ymm1;
+           vmulps ymm3, ymm3, ymm3;
+           vaddps ymm2, ymm2, ymm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev8;
+       vdivps ymm2, ymm2, ymm4;
+
+       vmovups [rcx + r10], ymm1;
+       vmovups [rsi + r10], ymm2;
+       add r10, 32;
+       sub r11, 8;
+   jmp @@block8;
+
+   @@block4:
+   cmp r11, 4;
+   jl @@tailloop;
+
+       vxorps xmm1, xmm1, xmm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum4:
+           vmovups xmm3, [rax];
+           vaddps xmm1, xmm1, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@sum4;
+       vdivps xmm1, xmm1, xmm5;
+
+       vxorps xmm2, xmm2, xmm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev4:
+           vmovups xmm3, [rax];
+           vsubps xmm3, xmm3, xmm1;
+           vmulps xmm3, xmm3, xmm3;
+           vaddps xmm2, xmm2, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev4;
+       vdivps xmm2, xmm2, xmm4;
+
+       vmovups [rcx + r10], xmm1;
+       vmovups [rsi + r10], xmm2;
+       add r10, 16;
+       sub r11, 4;
+
+   @@tailloop:
+   test r11, r11;
+   jz @@done;
+
+       vxorps xmm1, xmm1, xmm1;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@sum1:
+           vaddss xmm1, xmm1, [rax];
+           add rax, r9;
+       dec rdi;
+       jnz @@sum1;
+       vdivss xmm1, xmm1, xmm5;
+
+       vxorps xmm2, xmm2, xmm2;
+       lea rax, [r8 + r10];
+       mov rdi, iHeight;
+       @@dev1:
+           vmovss xmm3, [rax];
+           vsubss xmm3, xmm3, xmm1;
+           vmulss xmm3, xmm3, xmm3;
+           vaddss xmm2, xmm2, xmm3;
+           add rax, r9;
+       dec rdi;
+       jnz @@dev1;
+       vdivss xmm2, xmm2, xmm4;
+
+       vmovss [rcx + r10], xmm1;
+       vmovss [rsi + r10], xmm2;
+       add r10, 4;
+   dec r11;
+   jnz @@tailloop;
+
+   @@done:
+   vzeroupper;
+   mov rsi, iRSI;
+   mov rdi, iRDI;
+end;
+
+// Forwarders: the variance-only pair and the mean + variance pair differ only in
+// which kernel they call; aligned and unaligned are the same body.
 procedure AVXMatrixVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 begin
-  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, False);
+  AVXVarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased);
 end;
 
 procedure AVXMatrixVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 begin
-  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, False);
+  AVXVarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased);
 end;
 
 // #####################################################
@@ -1214,12 +1558,12 @@ end;
 
 procedure AVXMatrixMeanVarColumnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 begin
-  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, True);
+  AVXMeanVarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased);
 end;
 
 procedure AVXMatrixMeanVarColumnUnAligned(dest : PSingle; const destLineWidth : NativeInt; Src : PSingle; const srcLineWidth : NativeInt; width, height : NativeInt; unbiased : boolean);
 begin
-  VarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased, True);
+  AVXMeanVarColumnKernel(dest, destLineWidth, Src, srcLineWidth, width, height, unbiased);
 end;
 
 {$ENDIF}
