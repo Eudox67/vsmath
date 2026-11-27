@@ -13,7 +13,7 @@ var
 begin
   begin
     P := Installer.AddPackage('vsmath');
-    P.Version := '0.1.1';
+    P.Version := '0.2.0';
     P.Author := 'vsmath Contributors';
     P.License := 'Apache-2.0';
     P.Description := 'Single-precision SIMD matrix/vector math for Free Pascal';
