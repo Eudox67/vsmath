@@ -58,10 +58,13 @@ vsmath/
     TestVsMathGuard.pas      guard page harness: buffers flush against PROT_NONE
     TestVsMathFFT.pas        fpcunit test case (AVX FFT, against a DFT reference)
     TestVsMathTranscendental.pas
-                             fpcunit test case (sin/cos/sincos/exp/log/tanh)
+                             fpcunit test case (sin/cos/exp/ln/log2/log10/
+                             tanh/atan/atan2)
     GuardPage.pas            the mmap/mprotect helper that harness uses
     testrunner.pas           console test runner
     run_tests.sh             build + run the suite (heaptrc enabled)
+  examples/
+    transcendentals_demo.pas runnable tour of the transcendental API
   tools/
     vsmath-units.txt         package unit list (single source of truth)
   fpmake.pp                  FPC package manifest (fpmake)
@@ -122,6 +125,9 @@ project's required packages.
 - `MatrixAtan2(Dest, DestLineWidth, Y, YLineWidth, X, XLineWidth, Width, Height)`
   computes `atan2(y, x)` with the usual C99 edge cases; `Dest` may alias `Y` or
   `X`.
+
+A task-oriented guide to these functions, with a runnable example, is in
+[`TRANSCENDENTALS.md`](TRANSCENDENTALS.md).
 
 ### Transcendental accuracy
 
