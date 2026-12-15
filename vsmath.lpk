@@ -76,6 +76,10 @@
         <UnitName Value="ASMMatrixSumOperationsSinglex64"/>
       </Item>
       <Item>
+        <Filename Value="src/ASMMatrixTranscendentalOperationsSinglex64.pas"/>
+        <UnitName Value="ASMMatrixTranscendentalOperationsSinglex64"/>
+      </Item>
+      <Item>
         <Filename Value="src/ASMMatrixTransposeOperationsSinglex64.pas"/>
         <UnitName Value="ASMMatrixTransposeOperationsSinglex64"/>
       </Item>
@@ -152,6 +156,10 @@
         <UnitName Value="AVXMatrixSumOperationsSinglex64"/>
       </Item>
       <Item>
+        <Filename Value="src/AVXMatrixTranscendentalOperationsSinglex64.pas"/>
+        <UnitName Value="AVXMatrixTranscendentalOperationsSinglex64"/>
+      </Item>
+      <Item>
         <Filename Value="src/AVXMatrixTransposeOperationsSinglex64.pas"/>
         <UnitName Value="AVXMatrixTransposeOperationsSinglex64"/>
       </Item>
@@ -182,6 +190,10 @@
       <Item>
         <Filename Value="src/FMAMatrixMultTransposedOperationsSinglex64.pas"/>
         <UnitName Value="FMAMatrixMultTransposedOperationsSinglex64"/>
+      </Item>
+      <Item>
+        <Filename Value="src/FMAMatrixTranscendentalOperationsSinglex64.pas"/>
+        <UnitName Value="FMAMatrixTranscendentalOperationsSinglex64"/>
       </Item>
       <Item>
         <Filename Value="src/FMAMatrixVectorMultOperationsSinglex64.pas"/>

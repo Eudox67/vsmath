@@ -7,7 +7,7 @@
 ![Precision](https://img.shields.io/badge/Precision-Float32-blueviolet)
 ![SIMD](https://img.shields.io/badge/SIMD-SSE_%7C_AVX_%7C_FMA-007EC6)
 ![Dependencies](https://img.shields.io/badge/Dependencies-None-teal)
-![Tests](https://img.shields.io/badge/FPCUnit-141_tests-brightgreen)
+![Tests](https://img.shields.io/badge/FPCUnit-163_tests-brightgreen)
 
 **vsmath** is a SIMD matrix and vector math library for Free Pascal
 (`{$mode objfpc}`) that targets **32-bit single precision (Float32)**. It is
@@ -15,8 +15,8 @@ the CPU SIMD backend for AI inference workloads: the kernels stay in single
 precision end to end (no double round trips), widths and strides are byte
 counts, and every routine is inline x86 assembler behind a small Pascal API.
 
-All 44 units compile on `x86_64-linux` (`fpmake compile`); the SSE and AVX 
-kernels are covered by a 141 test fpcunit suite, all green and heap-leak clean, 
+All 47 units compile on `x86_64-linux` (`fpmake compile`); the SSE and AVX 
+kernels are covered by a 163 test fpcunit suite, all green and heap-leak clean, 
 including guard-page checks for the matrix-vector, transposed matrix-vector, rank-1 
 and copy families. The public entry points in `MatrixASMDispatchSingle` take any 
 width, height and stride - no parity or alignment argument ever reaches the caller. 
@@ -34,6 +34,10 @@ The triangular entry points `...TUpperUnit` and `...T1StoreT1` raise
   destination); `FMAVecConvolve` uses FMA3. `GetBestCPUInstrType` never selects
   a level the CPU cannot execute, and the test suites skip themselves below the
   level they need.
+- The transcendental kernels (`ASMMatrixTranscendentalOperationsSinglex64`,
+  `AVXMatrixTranscendentalOperationsSinglex64`,
+  `FMAMatrixTranscendentalOperationsSinglex64`) need SSE2, AVX2 and AVX2+FMA3
+  respectively; the FMA twins are selected only at `itFMA`.
 - No external library dependencies. Running the test suite additionally needs
   `fcl-fpcunit` (ships with FPC).
 
@@ -41,7 +45,7 @@ The triangular entry points `...TUpperUnit` and `...T1StoreT1` raise
 
 ```
 vsmath/
-  src/                       44 units
+  src/                       47 units
                              *Singlex64      x86_64 SSE/AVX/FMA kernels
                              VsMath_CPU.inc  CPU target switches, shared
                              MatrixConstSingle.pas, CPUFeaturesSingle.pas,
@@ -52,6 +56,8 @@ vsmath/
     TestVsMathDispatch.pas   fpcunit test case (CPU level dispatch, all levels)
     TestVsMathGuard.pas      guard page harness: buffers flush against PROT_NONE
     TestVsMathFFT.pas        fpcunit test case (AVX FFT, against a DFT reference)
+    TestVsMathTranscendental.pas
+                             fpcunit test case (sin/cos/sincos/exp/log/tanh)
     GuardPage.pas            the mmap/mprotect helper that harness uses
     testrunner.pas           console test runner
     run_tests.sh             build + run the suite (heaptrc enabled)
@@ -76,7 +82,7 @@ The unit list lives in `tools/vsmath-units.txt`; regenerate the `AddUnit` calls
 in `fpmake.pp` and `vsmath.lpk` from it when units are added.
 
 `./fpmake compile` is the packaging check that runs against this release
-(`[100%] Compiled package vsmath`, all 44 units); it needs no external package. 
+(`[100%] Compiled package vsmath`, all 47 units); it needs no external package. 
 `install` was not exercised here - it writes under `<prefix>/lib/fpc/<version>/vsmath`.
 
 ### 2. Straight from the checkout with fpc
@@ -106,6 +112,38 @@ project's required packages.
 - `EvenW`/`OddW`, `EvenH`/`OddH` suffixes select the kernel for that width or
   height parity; picking the wrong one produces wrong results, not an error.
   They are **internal kernel selectors**, not part of the calling contract.
+- `MatrixSin`, `MatrixCos`, `MatrixExp`, `MatrixLn`, `MatrixTanh` and
+  `MatrixAtan` rewrite the matrix in place. `MatrixLn` is the natural logarithm;
+  `MatrixLog` is an alias of it (C's `log`), and `MatrixLog2`/`MatrixLog10` are
+  `MatrixLn` followed by an in-place scale.
+- `MatrixSinCos(sinDest, cosDest, ...)` reads both buffers and writes sin and
+  cos of the same argument.
+- `MatrixAtan2(Dest, DestLineWidth, Y, YLineWidth, X, XLineWidth, Width, Height)`
+  computes `atan2(y, x)` with the usual C99 edge cases; `Dest` may alias `Y` or
+  `X`.
+
+### Transcendental accuracy
+
+The sin/cos/exp/log kernels are Cephes polynomial approximations with
+Cody-Waite range reduction, ported from `avx_mathfun.h` / `sse_mathfun.h` (zlib,
+see `NOTICE`). `atan` uses a two-interval reduction (split at `tan(pi/8)`) with
+the odd Taylor polynomial of atan, and `atan2` shares it.
+
+| operation | contract |
+|---|---|
+| `sin`, `cos` | absolute error <= 1e-6 for `|x| <= 8192`; no Payne-Hanek reduction beyond that |
+| `exp` | relative error <= 1e-6 on `[-87.3365, 88.376]`; above saturates to `+Inf`, below flushes to `0` |
+| `ln` (`log`) | natural log; `x < 0` returns NaN, `x = +/-0` returns `-Inf`, `+Inf` returns `+Inf`, denormals are clamped to `FLT_MIN` |
+| `log2`, `log10` | `ln` scaled by a constant; same domain and edge cases |
+| `tanh` | absolute error <= 1e-6; `+/-Inf` returns `+/-1` |
+| `atan` | absolute error <= 1e-6; `+/-Inf` returns `+/-pi/2` |
+| `atan2` | absolute error <= 1e-6; C99 quadrant and zero/infinity behaviour (`atan2(+/-0,-0) = +/-pi`, `atan2(+Inf,+Inf) = pi/4`, ...) |
+| NaN | propagates through every operation |
+
+The kernels mask the SSE exception flags for the duration of the call and
+restore `MXCSR` afterwards, so a NaN, an Inf or an out-of-`int32`-range argument
+cannot raise `EInvalidOp` out of a caller that runs with the exceptions
+unmasked (which FPC does by default).
 
 ## CPU level dispatch
 
@@ -156,6 +194,7 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 | AVX mult-transposed | `AVXMatrixMultTransposedOperationsSinglex64` | yes | yes (aligned, unaligned, Mod16 twins) |
 | AVX convolve | `AVXVecConvolveSinglex64`, `FMAVecConvolveSinglex64` | yes | yes (`bLen` 0..16) |
 | AVX sum-row, normalize row/column | `AVXMatrixSumOperationsSinglex64`, `AVXMatrixNormOperationsSinglex64` | yes | yes |
+| elementwise sin / cos / sincos / exp / ln / log2 / log10 / tanh / atan / atan2 | `ASMMatrixTranscendentalOperationsSinglex64`, `AVXMatrixTranscendentalOperationsSinglex64`, `FMAMatrixTranscendentalOperationsSinglex64` | yes | yes (`tests/TestVsMathTranscendental.pas`: SSE, AVX2 and FMA3 kernels, special values, lane tails at every dispatch level, strided/aliased atan2, aligned twins) |
 | FMA units | `FMA*Singlex64` | yes | convolve yes; `VectMultT`/`VecMultTDestVec`/`VectMult{Aligned,UnAligned}VAligned`/`Rank1*` forward to the AVX kernels and are compared lane by lane; rest no |
 | triangular multiply / rank update | `AVX*Singlex64`, `FMA*Singlex64`, `ASM*Singlex64` | yes | `T1`/`Store1`/`Store1Unit`/`LowTria2T2Store1`/`SymRank2` forwarders yes; `TUpperUnit` and `T1StoreT1` **raise `ENotImplemented`** |
 | CPU level dispatch | `MatrixASMDispatchSingle` | yes | yes (`tests/TestVsMathDispatch.pas`, every level) |
@@ -163,8 +202,8 @@ MatrixAdd(dst, dstLineWidth, a, b, width, height, lwA, lwB);
 ## Tests
 
 ```bash
-./tests/run_tests.sh              # build + run: 141 tests (23 SSE + 45 AVX/SSE + 30 dispatch + 32 guard page + 11 FFT)
-fpc fpmake.pp && ./fpmake compile # packaging build: all 44 units
+./tests/run_tests.sh              # build + run: 163 tests (23 SSE + 45 AVX/SSE + 30 dispatch + 32 guard page + 11 FFT + 22 transcendental)
+fpc fpmake.pp && ./fpmake compile # packaging build: all 47 units
 ```
 
 - The suite is built with `-gh` (heaptrc); `run_tests.sh` fails if the

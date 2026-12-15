@@ -13,7 +13,7 @@ var
 begin
   begin
     P := Installer.AddPackage('vsmath');
-    P.Version := '0.2.0';
+    P.Version := '0.3.0';
     P.Author := 'vsmath Contributors';
     P.License := 'Apache-2.0';
     P.Description := 'Single-precision SIMD matrix/vector math for Free Pascal';
@@ -55,6 +55,7 @@ begin
     P.Targets.AddUnit('ASMMatrixScaleOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMMatrixSqrtOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMMatrixSumOperationsSinglex64.pas');
+    P.Targets.AddUnit('ASMMatrixTranscendentalOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMMatrixTransposeOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMMatrixVectorMultOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMMoveOperationsSinglex64.pas');
@@ -74,6 +75,7 @@ begin
     P.Targets.AddUnit('AVXMatrixScaleOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMatrixSqrtOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMatrixSumOperationsSinglex64.pas');
+    P.Targets.AddUnit('AVXMatrixTranscendentalOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMatrixTransposeOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMatrixVectorMultOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMoveOperationsSinglex64.pas');
@@ -82,6 +84,7 @@ begin
     P.Targets.AddUnit('CPUFeaturesSingle.pas');
     P.Targets.AddUnit('FMAMatrixMultOperationsSinglex64.pas');
     P.Targets.AddUnit('FMAMatrixMultTransposedOperationsSinglex64.pas');
+    P.Targets.AddUnit('FMAMatrixTranscendentalOperationsSinglex64.pas');
     P.Targets.AddUnit('FMAMatrixVectorMultOperationsSinglex64.pas');
     P.Targets.AddUnit('FMAVecConvolveSinglex64.pas');
     P.Targets.AddUnit('MatrixASMDispatchSingle.pas');

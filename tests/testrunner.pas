@@ -18,7 +18,8 @@ program testrunner;
 
 uses
   consoletestrunner, fpcunit,
-  TestVsMath, TestVsMathAVX, TestVsMathDispatch, TestVsMathGuard, TestVsMathFFT;
+  TestVsMath, TestVsMathAVX, TestVsMathDispatch, TestVsMathGuard, TestVsMathFFT,
+  TestVsMathTranscendental;
 
 type
   { TvsmathTestRunner }

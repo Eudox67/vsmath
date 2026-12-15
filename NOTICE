@@ -12,3 +12,21 @@ and the Apache License 2.0.
 
 The library was ported from double precision (64-bit) to single
 precision (Float32), targeted at 32-bit Free Pascal({$mode objfpc}).
+
+The transcendental kernels (sin, cos, sincos, exp, ln/log) port the algorithms of
+avx_mathfun.h and sse_mathfun.h:
+
+  sse_mathfun.h - Copyright (C) 2007 Julien Pommier
+  avx_mathfun.h - Copyright (C) 2012 Giovanni Garberoglio
+
+Both are distributed under the zlib licence (the full notice is reproduced in
+the headers of the Pascal units). The polynomial coefficients they evaluate come
+from the Cephes Math Library, Copyright 1984, 1995 by Stephen L. Moshier.
+The Pascal translations are altered source versions and are marked as such.
+The tanh kernel is derived from the same exp polynomial and the sign split.
+The ln kernel deliberately differs from upstream for x = 0: it returns -Inf to
+match C99 and the Pascal Ln reference (upstream returned NaN).
+
+The atan and atan2 kernels are original to vsmath: a two-interval reduction
+(split at 1 and at tan(pi/8)) with the odd Taylor polynomial of atan. They do
+not contain upstream code.

@@ -74,6 +74,26 @@ procedure MatrixScaleAndAdd(Dest: PSingle; LineWidth, Width, Height: NativeInt; 
 procedure MatrixSQRT(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 procedure MatrixAbs(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 
+// elementwise transcendentals (in place). MatrixLn is the natural logarithm;
+// MatrixLog is kept as an alias of it (C's `log`), MatrixLog2/MatrixLog10 are
+// MatrixLn followed by an in-place scale.
+procedure MatrixSin(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCos(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExp(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLn(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog2(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog10(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixTanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAtan(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+// Both destinations hold the argument on entry and receive sin/cos of it.
+procedure MatrixSinCos(SinDest, CosDest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+// atan2(Y, X); Dest may alias Y or X.
+procedure MatrixAtan2(Dest: PSingle; DestLineWidth: NativeInt;
+                      Y: PSingle; YLineWidth: NativeInt;
+                      X: PSingle; XLineWidth: NativeInt;
+                      Width, Height: NativeInt);
+
 // reductions
 
 function MatrixMax(mt: PSingle; width, height: NativeInt; const LineWidth: NativeInt): Single;
@@ -123,6 +143,9 @@ implementation
 uses
   SysUtils, Math,
 {$IFDEF CPUX64}
+  ASMMatrixTranscendentalOperationsSinglex64,
+  AVXMatrixTranscendentalOperationsSinglex64,
+  FMAMatrixTranscendentalOperationsSinglex64,
   ASMMoveOperationsSinglex64,
   AVXMoveOperationsSinglex64,
   ASMMatrixAddSubOperationsSinglex64,
@@ -169,6 +192,8 @@ type
   TMatrixScalarKernel  = procedure(Dest: PSingle; const LineWidth, Width, Height: NativeInt; dOffset, Scale: Single);
   TMatrixOffsetKernel  = procedure(Dest: PSingle; const LineWidth, Width, Height: NativeInt; dOffset: Single);
   TMatrixUnaryKernel   = procedure(Dest: PSingle; const LineWidth, Width, Height: NativeInt);
+  TMatrixSinCosKernel  = procedure(SinDest, CosDest: PSingle; const LineWidth, Width, Height: NativeInt);
+  TAtan2RowKernel      = procedure(Dest, Y, X: PSingle; Count: NativeInt);
   TMatrixMinMaxKernel  = function(mt: PSingle; width, height: NativeInt; const LineWidth: NativeInt): Single;
   TMatrixReduceKernel  = procedure(dest: PSingle; const destLineWidth: NativeInt; Src: PSingle; const srcLineWidth: NativeInt; width, height: NativeInt);
   TNorm2Kernel         = function(dest: PSingle; const LineWidth: NativeInt; Width, height: NativeInt): Single;
@@ -205,6 +230,13 @@ var
   gAddAndScale       : TMatrixScalarKernel;
   gScaleAndAdd       : TMatrixScalarKernel;
   gSqrt, gAbs        : TMatrixUnaryKernel;
+  gSin, gCos         : TMatrixUnaryKernel;
+  gExp, gLog, gTanh  : TMatrixUnaryKernel;
+  gAtan              : TMatrixUnaryKernel;
+  gSinCos            : TMatrixSinCosKernel;
+  gAtan2             : TAtan2RowKernel;
+  gTrigLane          : NativeInt;   // 8 for AVX/FMA, 4 for SSE (or the scalar path)
+  gAtan2Lane         : NativeInt;
   gMax, gMin         : TMatrixMinMaxKernel;
   gAbsMax, gAbsMin   : TMatrixMinMaxKernel;
   gSumRow, gSumCol   : TMatrixReduceKernel;
@@ -348,7 +380,75 @@ begin
   end;
 end;
 
-// op: 0 = sqrt, 1 = abs
+// The Math unit's NaN constant is a *signaling* NaN: comparing it raises under
+// FPC's unmasked exceptions, so NaN is detected from the bit pattern before any
+// float operation in the scalar reference.
+function SingleIsNan(const v: Single): Boolean;
+var Bits: LongWord;
+begin
+  Bits := PLongWord(@v)^ and $7FFFFFFF;
+  Result := Bits > $7F800000;
+end;
+
+// atan2 reference for the itFPU path and the column tail. NaN is detected from
+// the bit patterns for the same reason as in RefScalarOp.
+function RefAtan2(const y, x: Single): Single;
+begin
+  if SingleIsNan(y) or SingleIsNan(x) then
+    Result := NaN
+  else
+    Result := ArcTan2(y, x);
+end;
+
+// 0 = sqrt, 1 = abs, 2 = sin, 3 = cos, 4 = exp, 5 = ln, 6 = tanh.
+// The transcendental cases evaluate in Double: this is the itFPU reference and
+// the column tail of the vector kernels, not a hot loop. The special values are
+// handled explicitly because FPC runs with the FP exceptions unmasked: a raw
+// Ln(0), Ln(-1) or Exp(NaN) raises instead of returning -Inf/NaN.
+function RefScalarOp(const v: Single; op: Byte): Single;
+var ax, t, dv: Double;
+begin
+  if SingleIsNan(v) then
+  begin
+    Result := NaN;
+    exit;
+  end;
+
+  Result := 0;
+  dv := v;
+  case op of
+    0: if dv < 0 then Result := NaN
+       else Result := Sqrt(dv);
+    1: Result := Abs(v);
+    2: if IsInfinite(dv) then Result := NaN
+       else Result := Sin(dv);
+    3: if IsInfinite(dv) then Result := NaN
+       else Result := Cos(dv);
+    4: if dv >= Double(cTrigExpOver) then Result := Infinity
+       else if dv <= Double(cTrigExpUnder) then Result := 0
+       else Result := Exp(dv);
+    5: if dv > 0 then
+       begin
+         if IsInfinite(dv) then Result := Infinity
+         else Result := Ln(dv);
+       end
+       else if dv = 0 then Result := NegInfinity
+       else Result := NaN;
+    6: begin
+         // 1 - 2/(exp(2*|x|) + 1) avoids the cancellation and the overflow of
+         // the naive (exp(2x)-1)/(exp(2x)+1) form.
+         ax := Abs(dv);
+         if ax > 40.0 then t := 1.0
+         else t := 1.0 - 2.0 / (Exp(2.0 * ax) + 1.0);
+         if dv < 0 then t := -t;
+         Result := t;
+       end;
+    7: Result := ArcTan(dv);
+  else
+    Result := NaN;
+  end;
+end;
+
 procedure RefUnary(Dest: PSingle; LineWidth, Width, Height: NativeInt; op: Byte);
 var x, y, id: NativeInt;
 begin
@@ -356,8 +456,7 @@ begin
   begin
     id := (y*LineWidth) div sizeof(Single);
     for x := 0 to Width - 1 do
-      if op = 0 then Dest[x+id] := Sqrt(Dest[x+id])
-      else Dest[x+id] := Abs(Dest[x+id]);
+      Dest[x+id] := RefScalarOp(Dest[x+id], op);
   end;
 end;
 
@@ -610,6 +709,16 @@ begin
   gScaleAndAdd := nil;
   gSqrt := nil;
   gAbs := nil;
+  gSin := nil;
+  gCos := nil;
+  gExp := nil;
+  gLog := nil;
+  gTanh := nil;
+  gAtan := nil;
+  gSinCos := nil;
+  gAtan2 := nil;
+  gTrigLane := 4;
+  gAtan2Lane := 4;
   gMax := nil;
   gMin := nil;
   gAbsMax := nil;
@@ -698,6 +807,17 @@ begin
   gSqrt             := @ASMMatrixSQRTUnAlignedEvenW;
   gAbs              := @ASMMatrixAbsUnAlignedEvenW;
 
+  gSin              := @ASMMatrixSinUnAligned;
+  gCos              := @ASMMatrixCosUnAligned;
+  gSinCos           := @ASMMatrixSinCosUnAligned;
+  gExp              := @ASMMatrixExpUnAligned;
+  gLog              := @ASMMatrixLogUnAligned;
+  gTanh             := @ASMMatrixTanhUnAligned;
+  gAtan             := @ASMMatrixAtanUnAligned;
+  gAtan2            := @ASMVecAtan2;
+  gTrigLane         := 4;
+  gAtan2Lane        := 4;
+
   gMax              := @ASMMatrixMaxUnAlignedEvenW;
   gMin              := @ASMMatrixMinUnAlignedEvenW;
   gAbsMax           := @ASMMatrixAbsMaxUnAlignedEvenW;
@@ -766,6 +886,17 @@ begin
   gSqrt             := @AVXMatrixSQRTUnAligned;
   gAbs              := @AVXMatrixAbsUnAligned;
 
+  gSin              := @AVXMatrixSinUnAligned;
+  gCos              := @AVXMatrixCosUnAligned;
+  gSinCos           := @AVXMatrixSinCosUnAligned;
+  gExp              := @AVXMatrixExpUnAligned;
+  gLog              := @AVXMatrixLogUnAligned;
+  gTanh             := @AVXMatrixTanhUnAligned;
+  gAtan             := @AVXMatrixAtanUnAligned;
+  gAtan2            := @AVXVecAtan2;
+  gTrigLane         := 8;
+  gAtan2Lane        := 8;
+
   gMax              := @AVXMatrixMaxUnAligned;
   gMin              := @AVXMatrixMinUnAligned;
 
@@ -806,9 +937,19 @@ procedure SelectFMA;
 begin
   SelectAVX;
 
-  // FMA kernels only exist for the plain matrix multiplication; the AVX twins
-  // serve the vector-mult and rank-1 entries.
+  // FMA kernels exist for the plain matrix multiplication and for the
+  // elementwise transcendentals; the AVX twins serve everything else.
   gMult := @FMAMatrixMultUnAligned;
+
+  gSin  := @FMAMatrixSinUnAligned;
+  gCos  := @FMAMatrixCosUnAligned;
+  gSinCos := @FMAMatrixSinCosUnAligned;
+  gExp  := @FMAMatrixExpUnAligned;
+  gLog  := @FMAMatrixLogUnAligned;
+  gTanh := @FMAMatrixTanhUnAligned;
+  gAtan := @FMAMatrixAtanUnAligned;
+  gAtan2 := @FMAVecAtan2;
+  // gTrigLane / gAtan2Lane stay 8.
 end;
 {$ENDIF}
 
@@ -1228,7 +1369,7 @@ begin
   ScalarOp(Dest, LineWidth, Width, Height, dOffset, Scale, gScaleAndAdd, False);
 end;
 
-procedure UnaryOp(Dest: PSingle; LineWidth, Width, Height: NativeInt; kernel: TMatrixUnaryKernel; op: Byte);
+procedure UnaryOp(Dest: PSingle; LineWidth, Width, Height: NativeInt; kernel: TMatrixUnaryKernel; op: Byte; laneWidth: NativeInt);
 var bulk, x, y, id: NativeInt;
 begin
   if (Width <= 0) or (Height <= 0) then exit;
@@ -1239,7 +1380,10 @@ begin
     exit;
   end;
 
-  bulk := Width and not 3;
+  // The transcendentals process whole lane blocks only (8 for AVX/FMA, 4 for
+  // SSE); whatever is left is computed by the scalar reference, one element at
+  // a time. sqrt/abs keep their 4 lane contract.
+  bulk := Width - (Width mod laneWidth);
   if bulk > 0 then kernel(Dest, LineWidth, bulk, Height);
 
   if bulk < Width then
@@ -1247,19 +1391,118 @@ begin
     begin
       id := (y*LineWidth) div sizeof(Single);
       for x := bulk to Width - 1 do
-        if op = 0 then Dest[x+id] := Sqrt(Dest[x+id])
-        else Dest[x+id] := Abs(Dest[x+id]);
+        Dest[x+id] := RefScalarOp(Dest[x+id], op);
     end;
 end;
 
 procedure MatrixSQRT(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 begin
-  UnaryOp(Dest, LineWidth, Width, Height, gSqrt, 0);
+  UnaryOp(Dest, LineWidth, Width, Height, gSqrt, 0, 4);
 end;
 
 procedure MatrixAbs(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 begin
-  UnaryOp(Dest, LineWidth, Width, Height, gAbs, 1);
+  UnaryOp(Dest, LineWidth, Width, Height, gAbs, 1, 4);
+end;
+
+procedure MatrixSin(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gSin, 2, gTrigLane);
+end;
+
+procedure MatrixCos(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gCos, 3, gTrigLane);
+end;
+
+procedure MatrixExp(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gExp, 4, gTrigLane);
+end;
+
+procedure MatrixLn(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gLog, 5, gTrigLane);
+end;
+
+procedure MatrixLog(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixLn(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixLog2(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixLn(Dest, LineWidth, Width, Height);
+  MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog2EF);
+end;
+
+procedure MatrixLog10(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixLn(Dest, LineWidth, Width, Height);
+  MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog10E);
+end;
+
+procedure MatrixTanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gTanh, 6, gTrigLane);
+end;
+
+procedure MatrixAtan(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  UnaryOp(Dest, LineWidth, Width, Height, gAtan, 7, gTrigLane);
+end;
+
+procedure MatrixSinCos(SinDest, CosDest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var bulk, x, y, i: NativeInt;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+
+  bulk := 0;
+  if gSinCos <> nil then
+  begin
+    bulk := Width - (Width mod gTrigLane);
+    if bulk > 0 then gSinCos(SinDest, CosDest, LineWidth, bulk, Height);
+  end;
+
+  for y := 0 to Height - 1 do
+  begin
+    i := (y*LineWidth) div sizeof(Single);
+    for x := bulk to Width - 1 do
+    begin
+      SinDest[i+x] := RefScalarOp(SinDest[i+x], 2);
+      CosDest[i+x] := RefScalarOp(CosDest[i+x], 3);
+    end;
+  end;
+end;
+
+procedure MatrixAtan2(Dest: PSingle; DestLineWidth: NativeInt;
+                      Y: PSingle; YLineWidth: NativeInt;
+                      X: PSingle; XLineWidth: NativeInt;
+                      Width, Height: NativeInt);
+var
+  row, bulk, col: NativeInt;
+  pd, py, px: PSingle;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+
+  // The row kernels process whole lane blocks; the remaining columns use the
+  // Double precision reference.
+  bulk := 0;
+  if gAtan2 <> nil then
+    bulk := Width - (Width mod gAtan2Lane);
+
+  pd := Dest;
+  py := Y;
+  px := X;
+  for row := 0 to Height - 1 do
+  begin
+    if bulk > 0 then gAtan2(pd, py, px, bulk);
+    for col := bulk to Width - 1 do
+      pd[col] := RefAtan2(py[col], px[col]);
+    pd := PSingle(PByte(pd) + DestLineWidth);
+    py := PSingle(PByte(py) + YLineWidth);
+    px := PSingle(PByte(px) + XLineWidth);
+  end;
 end;
 
 // reductions

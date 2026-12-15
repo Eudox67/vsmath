@@ -560,6 +560,40 @@ begin
   AssertEquals('cMaxSingles lane 2', Double(Single(3.4028234e38)),
     Double(cMaxSingles[2]), 0);
   AssertEquals('cMinusOne is a Single', 4.0, SizeOf(cMinusOne) * 1.0, 0);
+
+  { Transcendental kernel constants: the scalar coefficients are broadcast with
+    vbroadcastss/movss+shufps, the masks are read as 16 or 32 byte vectors. }
+  AssertEquals('cTrigOne is 4 bytes', 4.0, SizeOf(cTrigOne) * 1.0, 0);
+  AssertEquals('cTrigOne holds 1.0', 1.0, PSingle(@cTrigOne)^, 0);
+  AssertEquals('cTrigFourOverPi', Double(Single(1.27323954473516)),
+    Double(cTrigFourOverPi), 0);
+  AssertEquals('cTrigSign4 lane 3', Int64($80000000), Int64(cTrigSign4[3]));
+  AssertEquals('cTrigSign8 covers 8 lanes', 32.0, SizeOf(cTrigSign8) * 1.0, 0);
+  AssertEquals('cTrigSign8 lane 7', Int64($80000000), Int64(cTrigSign8[7]));
+  AssertEquals('cTrigInvMant4 lane 0', Int64($807FFFFF), Int64(cTrigInvMant4[0]));
+  AssertEquals('cTrigPosInf4 lane 1', Int64($7F800000), Int64(cTrigPosInf4[1]));
+  AssertEquals('cTrigI1_4 lane 2', Int64(1), Int64(cTrigI1_4[2]));
+  AssertEquals('cTrigIInv1_8 lane 4', Int64($FFFFFFFE), Int64(cTrigIInv1_8[4]));
+  AssertEquals('cTrigI127_8 lane 7', Int64($7F), Int64(cTrigI127_8[7]));
+  AssertEquals('cTrigExpHi', Double(Single(88.3762626647949)),
+    Double(cTrigExpHi), 0);
+  AssertEquals('cTrigMinNormPos', Double(Single(1.1754943508222875e-38)),
+    Double(cTrigMinNormPos), 0);
+  AssertEquals('cTrigMagicRound', 12582912.0, PSingle(@cTrigMagicRound)^, 0);
+  AssertEquals('cTrigNegInf4 lane 3', Int64($FF800000), Int64(cTrigNegInf4[3]));
+  AssertEquals('cTrigNegInf8 covers 8 lanes', 32.0, SizeOf(cTrigNegInf8) * 1.0, 0);
+  AssertEquals('cTrigNegInf8 lane 7', Int64($FF800000), Int64(cTrigNegInf8[7]));
+  AssertEquals('cTrigPi', Double(Single(3.14159265358979323846)), Double(cTrigPi), 0);
+  AssertEquals('cTrigPiOver2', Double(Single(1.57079632679489661923)),
+    Double(cTrigPiOver2), 0);
+  AssertEquals('cTrigPiOver4', Double(Single(0.78539816339744830962)),
+    Double(cTrigPiOver4), 0);
+  AssertEquals('cTrigTanPi8', Double(Single(0.41421356237309504880)),
+    Double(cTrigTanPi8), 0);
+  AssertEquals('cTrigLog10E', Double(Single(0.43429448190325182765)),
+    Double(cTrigLog10E), 0);
+  AssertEquals('cTrigAtanP0', Double(Single(-1.0 / 3.0)), Double(cTrigAtanP0), 0);
+  AssertEquals('cTrigAtanP6', Double(Single(-1.0 / 15.0)), Double(cTrigAtanP6), 0);
 end;
 
 // ---------------------------------------------------------------------------
