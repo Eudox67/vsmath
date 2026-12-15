@@ -979,7 +979,8 @@ asm
    // fills every lane. alpha is only ever used as a scalar factor.
    movss xmm6, beta;
    vmovss [tmp], xmm6;
-   vbroadcastss ymm6, [tmp];
+   vperm2f128 ymm6, ymm6, ymm6, 0;
+   vpermilps ymm6, ymm6, 0;
 
    movss xmm7, alpha;
 
@@ -1017,7 +1018,8 @@ asm
        vmovss xmm5, [r15];
        vmulss xmm5, xmm5, xmm7;
        vmovss [tmp], xmm5;
-       vbroadcastss ymm5, [tmp];
+       vperm2f128 ymm5, ymm5, ymm5, 0;
+       vpermilps ymm5, ymm5, 0;
 
        mov rax, r14;    // row cursor
        mov rbx, dest;   // dest restarts at its first element every row
@@ -1160,14 +1162,16 @@ asm
 
    movss xmm3, alpha;
    vmovss [tmp], xmm3;
-   vbroadcastss ymm3, [tmp];
+   vperm2f128 ymm3, ymm3, ymm3, 0;
+   vpermilps ymm3, ymm3, 0;
 
    @@foryloop:
        // ymm0 := alpha * X[row]
        vmovss xmm0, [rdi];
        vmulss xmm0, xmm0, xmm3;
        vmovss [tmp], xmm0;
-       vbroadcastss ymm0, [tmp];
+       vperm2f128 ymm0, ymm0, ymm0, 0;
+       vpermilps ymm0, ymm0, 0;
 
        mov rax, rcx;            // the row of A
        mov rbx, pY;

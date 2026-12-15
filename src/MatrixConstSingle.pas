@@ -25,7 +25,11 @@ interface
 
 {$MODE OBJFPC}{$H+}
 
-{$IF FPC_FULLVERSION > 30203}  
+{$IF FPC_FULLVERSION >= 30301}
+  { Function references do not exist in FPC 3.2.x. The old guard was `> 30203`, which is true for
+    3.2.4 (30204) and made the compiler emit `Illegal compiler switch "FUNCTIONREFERENCES+"` and then
+    `Identifier not found "reference"`. Measured on FPC 3.2.4: both messages, verbatim. The feature
+    arrived in 3.3.1, so the test is the version it actually exists in - not "newer than 3.2.3". }  
   {$MODESWITCH FUNCTIONREFERENCES}
   {$MODESWITCH ANONYMOUSFUNCTIONS}
   {$DEFINE ANONMETHODS}  

@@ -229,7 +229,8 @@ asm
 
        @@scaleRow:
        vmovss [tmp], xmm0;
-       vbroadcastss ymm3, [tmp];
+       lea r11, [tmp];
+       vbroadcastss ymm3, [r11];
 
        // scale the row
        xor r11, r11;
@@ -363,7 +364,8 @@ asm
 
        @@scaleRow:
        vmovss [tmp], xmm0;
-       vbroadcastss ymm3, [tmp];
+       lea r11, [tmp];
+       vbroadcastss ymm3, [r11];
 
        xor r11, r11;
        mov rax, width;
@@ -451,7 +453,8 @@ asm
    mov iR12, r12;
    mov eax, $3F800000;
    mov ione, eax;
-   vbroadcastss ymm4, [ione];
+   lea r11, [ione];
+   vbroadcastss ymm4, [r11];
 
    mov rax, height;
    test rax, rax;
@@ -592,7 +595,8 @@ asm
    mov iR12, r12;
    mov eax, $3F800000;
    mov ione, eax;
-   vbroadcastss ymm4, [ione];
+   lea r11, [ione];
+   vbroadcastss ymm4, [r11];
 
    mov rax, height;
    test rax, rax;
