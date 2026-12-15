@@ -1,6 +1,7 @@
 # vsmath - vector single math
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Free Pascal](https://img.shields.io/badge/Free_Pascal-3.2.2%2B-orange)
 ![Lazarus](https://img.shields.io/badge/Lazarus-vsmath.lpk-1E5AA8)
 ![Platform](https://img.shields.io/badge/Platform-Linux_x86--64-555555?logo=linux&logoColor=white)
