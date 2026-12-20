@@ -100,6 +100,10 @@
         <UnitName Value="ASMVecDistSinglex64"/>
       </Item>
       <Item>
+        <Filename Value="src/AVX512MatrixTranscendentalOperationsSinglex64.pas"/>
+        <UnitName Value="AVX512MatrixTranscendentalOperationsSinglex64"/>
+      </Item>
+      <Item>
         <Filename Value="src/AVXFFT.pas"/>
         <UnitName Value="AVXFFT"/>
       </Item>

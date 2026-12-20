@@ -662,8 +662,8 @@ procedure TvsmathGuardTests.TestDispatchMeanNoOverRead;
 const
   cWidths: array[0..5] of NativeInt = (1, 3, 4, 5, 8, 9);
   cHeights: array[0..3] of NativeInt = (1, 3, 4, 5);
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 var
   li: Integer;
 begin
@@ -711,8 +711,8 @@ procedure TvsmathGuardTests.TestDispatchNormalizeNoOverRead;
 const
   cWidths: array[0..5] of NativeInt = (1, 3, 4, 5, 8, 9);
   cHeights: array[0..3] of NativeInt = (1, 3, 4, 5);
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 var
   li: Integer;
 begin
@@ -865,8 +865,8 @@ procedure TvsmathGuardTests.TestDispatchSumNoOverRead;
 const
   cWidths: array[0..5] of NativeInt = (1, 3, 4, 5, 8, 9);
   cHeights: array[0..3] of NativeInt = (1, 3, 4, 5);
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 var
   li: Integer;
 begin
@@ -887,8 +887,8 @@ procedure TvsmathGuardTests.TestDispatchMtxVecMultNoOverRead;
 const
   cWidths: array[0..3] of NativeInt = (4, 5, 8, 9);
   cHeights: array[0..3] of NativeInt = (1, 4, 5, 8);
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 var
   li: Integer;
 begin
@@ -930,8 +930,8 @@ procedure TvsmathGuardTests.TestDispatchMtxVecMultTNoOverRead;
 const
   cWidths: array[0..5] of NativeInt = (1, 4, 5, 16, 17, 33);
   cHeights: array[0..3] of NativeInt = (1, 4, 5, 9);
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 var
   li: Integer;
 begin

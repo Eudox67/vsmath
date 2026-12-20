@@ -27,6 +27,7 @@ interface
 function IsSSE3Present : boolean;
 function IsAVXPresent : boolean;
 function IsAVX512Present : boolean;
+function IsAVX512FullPresent : boolean;
 function IsFMAPresent : boolean;
 function IsHardwareRNDSupport : boolean;
 function IsHardwareRDSeed : boolean;
@@ -342,6 +343,12 @@ end;
 function IsAVX512Present : boolean;
 begin
      Result := HW_AVX512F and AVX512_OS_SUPPORT;
+end;
+
+function IsAVX512FullPresent : boolean;
+begin
+     Result := HW_AVX512F and HW_AVX512DQ and HW_AVX512BW and HW_AVX512VL
+       and AVX512_OS_SUPPORT;
 end;
 
 function IsFMAPresent : boolean;

@@ -49,6 +49,12 @@ type
     procedure TestFMAAtan2;
     procedure TestAtan2SpecialValues;
     procedure TestAtan2StridedAndAlias;
+    procedure TestCompleteUnarySet;
+    procedure TestCompleteSpecialValues;
+    procedure TestOutOfPlaceUnarySet;
+    procedure TestOutOfPlaceAlias;
+    procedure TestBasicOutOfPlace;
+    procedure TestExtendedCbrtAndAsinh;
   end;
 
 {$ENDIF}
@@ -450,7 +456,7 @@ begin
   SetLength(S, W * H + PAD);
   SetLength(C, W * H + PAD);
 
-  for lvl := 0 to 3 do
+  for lvl := 0 to 4 do
   begin
     InitMathFunctions(TCPUInstrType(lvl), False);
 
@@ -552,7 +558,7 @@ var
   lvl, i: Integer;
   B: array[0..7] of Single;
 begin
-  for lvl := 0 to 3 do
+  for lvl := 0 to 4 do
   begin
     InitMathFunctions(TCPUInstrType(lvl), False);
     for i := 0 to High(V) do
@@ -683,7 +689,7 @@ begin
   Y[6] := 1;            X[6] := 0;
   Y[7] := -1;           X[7] := 0;
 
-  for lvl := 0 to 3 do
+  for lvl := 0 to 4 do
   begin
     InitMathFunctions(TCPUInstrType(lvl), False);
 
@@ -784,6 +790,475 @@ begin
 end;
 
 {$ENDIF}
+
+// Reference for the additional unary operations (op codes 0..11).
+function RefNewOp(AOp: Integer; const V: Double): Double;
+begin
+  case AOp of
+    0: Result := Exp(V * Ln(2.0));
+    1: Result := ExpM1(V);
+    2: Result := LnXP1(V);
+    3: Result := Sin(V) / Cos(V);
+    4: if Abs(V) <= 1.0 then Result := ArcSin(V) else Result := NaN;
+    5: if Abs(V) <= 1.0 then Result := ArcCos(V) else Result := NaN;
+    6: Result := Sinh(V);
+    7: Result := Cosh(V);
+    8: Result := ArcSinH(V);
+    9: if V >= 1.0 then Result := ArcCosH(V) else Result := NaN;
+    10: if Abs(V) < 1.0 then Result := ArcTanH(V) else Result := NaN;
+    11:
+      if V = 0.0 then Result := V
+      else if V < 0.0 then Result := -Exp(Ln(-V) / 3.0)
+      else Result := Exp(Ln(V) / 3.0);
+  else
+    Result := NaN;
+  end;
+end;
+
+procedure ApplyNewOp(AOp: Integer; Dest: PSingle;
+  const LineWidth, Width, Height: NativeInt);
+begin
+  case AOp of
+    0: MatrixExp2(Dest, LineWidth, Width, Height);
+    1: MatrixExpm1(Dest, LineWidth, Width, Height);
+    2: MatrixLog1p(Dest, LineWidth, Width, Height);
+    3: MatrixTan(Dest, LineWidth, Width, Height);
+    4: MatrixAsin(Dest, LineWidth, Width, Height);
+    5: MatrixAcos(Dest, LineWidth, Width, Height);
+    6: MatrixSinh(Dest, LineWidth, Width, Height);
+    7: MatrixCosh(Dest, LineWidth, Width, Height);
+    8: MatrixAsinh(Dest, LineWidth, Width, Height);
+    9: MatrixAcosh(Dest, LineWidth, Width, Height);
+    10: MatrixAtanh(Dest, LineWidth, Width, Height);
+    11: MatrixCbrt(Dest, LineWidth, Width, Height);
+  end;
+end;
+
+procedure ApplyToNewOp(AOp: Integer; Dest: PSingle; const DestLW, SrcLW, Width, Height: NativeInt; Src: PSingle);
+begin
+  case AOp of
+    0: MatrixExp2To(Dest, DestLW, Src, SrcLW, Width, Height);
+    1: MatrixExpm1To(Dest, DestLW, Src, SrcLW, Width, Height);
+    2: MatrixLog1pTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    3: MatrixTanTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    4: MatrixAsinTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    5: MatrixAcosTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    6: MatrixSinhTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    7: MatrixCoshTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    8: MatrixAsinhTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    9: MatrixAcoshTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    10: MatrixAtanhTo(Dest, DestLW, Src, SrcLW, Width, Height);
+    11: MatrixCbrtTo(Dest, DestLW, Src, SrcLW, Width, Height);
+  end;
+end;
+
+function SweepValue(AOp, AIndex, ACount: Integer): Single;
+var t: Double;
+begin
+  if ACount <= 1 then t := 0.0
+  else t := -1.0 + 2.0 * AIndex / (ACount - 1);
+  case AOp of
+    0: Result := Single(t * 60.0);
+    1: Result := Single(t * 8.0);
+    2: Result := Single(-0.9 + (AIndex + 1.0) / (ACount + 1.0) * 20.0);
+    3: Result := Single(t * 1.4);
+    4, 5: Result := Single(t);
+    6, 7: Result := Single(t * 10.0);
+    8: Result := Single(t * 10.0);
+    9: Result := Single(1.0 + (AIndex + 1.0) / (ACount + 1.0) * 12.0);
+    10: Result := Single(t * 0.95);
+    11: Result := Single(t * 1000.0);
+  else
+    Result := 0.0;
+  end;
+end;
+
+procedure TvsmathTranscendentalTests.TestCompleteUnarySet;
+const
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('FPU', 'SSE', 'AVX', 'FMA', 'AVX512');
+  cCount = 41;
+var
+  buf: array[0..cCount - 1] of Single;
+  op, lev, i: Integer;
+  want, got, err: Double;
+begin
+  if not IsSSE3Present then
+  begin
+    Ignore('CPU has no SSE3 support');
+    exit;
+  end;
+  for lev := 0 to 4 do
+  begin
+    if (lev = 2) and not AVXReady then continue;
+    if (lev = 3) and not FMAReady then continue;
+    if (lev = 4) and not IsAVX512FullPresent then continue;
+    InitMathFunctions(cLevels[lev], False);
+    for op := 0 to 11 do
+    begin
+      for i := 0 to cCount - 1 do
+        buf[i] := SweepValue(op, i, cCount);
+      { width 41 leaves a non-multiple tail at every vector width }
+      ApplyNewOp(op, @buf[0], cCount * SizeOf(Single), cCount, 1);
+      for i := 0 to cCount - 1 do
+      begin
+        want := RefNewOp(op, SweepValue(op, i, cCount));
+        got := buf[i];
+        if IsNan(want) then
+          AssertTrue(Format('%s op %d[%d] expected NaN, got %.9g',
+            [cNames[lev], op, i, got]), IsNan(got))
+        else
+        begin
+          err := Abs(got - want) / Max(1.0, Abs(want));
+          AssertTrue(Format('%s op %d[%d] in %.9g got %.9g want %.9g err %.3g',
+            [cNames[lev], op, i, SweepValue(op, i, cCount), got, want, err]),
+            err <= 1e-5);
+        end;
+      end;
+    end;
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+end;
+
+procedure TvsmathTranscendentalTests.TestCompleteSpecialValues;
+const
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+var
+  b: array[0..7] of Single;
+  lev: Integer;
+
+  procedure Reset;
+  begin
+    b[0] := 0.0; b[1] := 1.0; b[2] := Infinity; b[3] := NegInfinity;
+    b[4] := NaN; b[5] := -1.0; b[6] := -0.0; b[7] := 2.0;
+  end;
+
+begin
+  if not IsSSE3Present then
+  begin
+    Ignore('CPU has no SSE3 support');
+    exit;
+  end;
+  for lev := 0 to 4 do
+  begin
+    if (lev = 2) and not AVXReady then continue;
+    if (lev = 3) and not FMAReady then continue;
+    if (lev = 4) and not IsAVX512FullPresent then continue;
+    InitMathFunctions(cLevels[lev], False);
+
+    Reset;
+    MatrixExp2(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('exp2 Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertEquals('exp2 -Inf', 0.0, b[3], 0);
+    AssertTrue('exp2 NaN', IsNan(b[4]));
+    AssertEquals('exp2 0', 1.0, b[0], 1e-6);
+
+    Reset;
+    MatrixExpm1(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('expm1 NaN', IsNan(b[4]));
+    AssertEquals('expm1 -0 sign', 0.0, b[6], 0);
+    AssertTrue('expm1 -0 negative', not (b[6] > 0));
+    AssertTrue('expm1 Inf', IsInfinite(b[2]) and (b[2] > 0));
+
+    Reset;
+    MatrixLog1p(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('log1p -1 -Inf', IsInfinite(b[5]) and (b[5] < 0));
+    AssertTrue('log1p -Inf NaN', IsNan(b[3]));
+    AssertTrue('log1p Inf Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertTrue('log1p NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixTan(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('tan Inf NaN', IsNan(b[2]));
+    AssertTrue('tan -Inf NaN', IsNan(b[3]));
+    AssertTrue('tan NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixAsin(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertEquals('asin 0', 0.0, b[0], 1e-6);
+    AssertEquals('asin 1', Pi / 2, b[1], 1e-5);
+    AssertEquals('asin -1', -Pi / 2, b[5], 1e-5);
+    AssertTrue('asin 2 NaN', IsNan(b[7]));
+
+    Reset;
+    MatrixAcos(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertEquals('acos 0', Pi / 2, b[0], 1e-5);
+    AssertEquals('acos 1', 0.0, b[1], 1e-6);
+    AssertEquals('acos -1', Pi, b[5], 1e-5);
+    AssertTrue('acos 2 NaN', IsNan(b[7]));
+
+    Reset;
+    MatrixSinh(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('sinh -0 sign', not (b[6] > 0));
+    AssertTrue('sinh Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertTrue('sinh -Inf', IsInfinite(b[3]) and (b[3] < 0));
+    AssertTrue('sinh NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixCosh(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertEquals('cosh 0', 1.0, b[0], 1e-6);
+    AssertTrue('cosh Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertTrue('cosh NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixAsinh(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('asinh -0 sign', not (b[6] > 0));
+    AssertEquals('asinh 1', 0.881373587, b[1], 1e-5);
+    AssertTrue('asinh -Inf', IsInfinite(b[3]) and (b[3] < 0));
+
+    Reset;
+    MatrixAcosh(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('acosh 0 NaN', IsNan(b[0]));
+    AssertEquals('acosh 1', 0.0, b[1], 1e-6);
+    AssertTrue('acosh Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertTrue('acosh NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixAtanh(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertTrue('atanh 1 Inf', IsInfinite(b[1]) and (b[1] > 0));
+    AssertTrue('atanh -1 -Inf', IsInfinite(b[5]) and (b[5] < 0));
+    AssertTrue('atanh 2 NaN', IsNan(b[7]));
+    AssertTrue('atanh NaN', IsNan(b[4]));
+
+    Reset;
+    MatrixCbrt(@b[0], 8 * SizeOf(Single), 8, 1);
+    AssertEquals('cbrt 0', 0.0, b[0], 0);
+    AssertEquals('cbrt 1', 1.0, b[1], 1e-6);
+    AssertTrue('cbrt Inf', IsInfinite(b[2]) and (b[2] > 0));
+    AssertTrue('cbrt -Inf', IsInfinite(b[3]) and (b[3] < 0));
+    AssertTrue('cbrt -0 sign', not (b[6] > 0));
+    AssertTrue('cbrt NaN', IsNan(b[4]));
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+end;
+
+procedure TvsmathTranscendentalTests.TestOutOfPlaceUnarySet;
+const
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('FPU', 'SSE', 'AVX', 'FMA', 'AVX512');
+  cWidth = 37;
+  cHeight = 3;
+  cDstPad = 5;
+  cSrcPad = 7;
+  cPoison = 1234.5;
+var
+  Src, Dst: TSingleVec;
+  lev, op, row, col, idx, sIdx, dIdx: Integer;
+  want, got, err: Double;
+begin
+  if not IsSSE3Present then
+  begin
+    Ignore('CPU has no SSE3 support');
+    exit;
+  end;
+  SetLength(Src, (cWidth + cSrcPad) * cHeight + cSrcPad);
+  SetLength(Dst, (cWidth + cDstPad) * cHeight + cDstPad);
+  for lev := 0 to 4 do
+  begin
+    if (lev = 2) and not AVXReady then continue;
+    if (lev = 3) and not FMAReady then continue;
+    if (lev = 4) and not IsAVX512FullPresent then continue;
+    InitMathFunctions(cLevels[lev], False);
+    for op := 0 to 11 do
+    begin
+      for idx := 0 to High(Src) do Src[idx] := cPoison;
+      for idx := 0 to High(Dst) do Dst[idx] := cPoison;
+      for row := 0 to cHeight - 1 do
+        for col := 0 to cWidth - 1 do
+        begin
+          sIdx := row * (cWidth + cSrcPad) + col;
+          Src[sIdx] := SweepValue(op, col + row * 3, cWidth + 6);
+        end;
+
+      { source and destination line widths deliberately differ }
+      ApplyToNewOp(op, @Dst[0], (cWidth + cDstPad) * SizeOf(Single),
+        (cWidth + cSrcPad) * SizeOf(Single), cWidth, cHeight, @Src[0]);
+
+      for row := 0 to cHeight - 1 do
+        for col := 0 to cWidth - 1 do
+        begin
+          sIdx := row * (cWidth + cSrcPad) + col;
+          dIdx := row * (cWidth + cDstPad) + col;
+          want := RefNewOp(op, Src[sIdx]);
+          got := Dst[dIdx];
+          if IsNan(want) then
+            AssertTrue(Format('%s to op %d[%d,%d] expected NaN got %.9g',
+              [cNames[lev], op, col, row, got]), IsNan(got))
+          else
+          begin
+            err := Abs(got - want) / Max(1.0, Abs(want));
+            AssertTrue(Format('%s to op %d[%d,%d] got %.9g want %.9g err %.3g',
+              [cNames[lev], op, col, row, got, want, err]), err <= 1e-5);
+          end;
+        end;
+
+      { padding columns must stay untouched }
+      for row := 0 to cHeight - 1 do
+        for col := cWidth to cWidth + cDstPad - 1 do
+        begin
+          idx := row * (cWidth + cDstPad) + col;
+          AssertEquals('dst pad', cPoison, Dst[idx], 0);
+        end;
+      for row := 0 to cHeight - 1 do
+        for col := cWidth to cWidth + cSrcPad - 1 do
+        begin
+          idx := row * (cWidth + cSrcPad) + col;
+          AssertEquals('src pad', cPoison, Src[idx], 0);
+        end;
+    end;
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+end;
+
+procedure TvsmathTranscendentalTests.TestOutOfPlaceAlias;
+const
+  cWidth = 29;
+  cHeight = 2;
+  cPadding = 3;
+var
+  Buf: TSingleVec;
+  op, row, col, idx: Integer;
+  want, got, err: Double;
+  input: Single;
+begin
+  if not AVXReady then
+  begin
+    Ignore('CPU has no AVX2 support');
+    exit;
+  end;
+  InitMathFunctions(itAVX, False);
+  SetLength(Buf, (cWidth + cPadding) * cHeight);
+  for op := 0 to 11 do
+  begin
+    for row := 0 to cHeight - 1 do
+      for col := 0 to cWidth - 1 do
+      begin
+        idx := row * (cWidth + cPadding) + col;
+        input := SweepValue(op, col + row * 2, cWidth + 4);
+        Buf[idx] := input;
+      end;
+    ApplyToNewOp(op, @Buf[0], (cWidth + cPadding) * SizeOf(Single),
+      (cWidth + cPadding) * SizeOf(Single), cWidth, cHeight, @Buf[0]);
+    for row := 0 to cHeight - 1 do
+      for col := 0 to cWidth - 1 do
+      begin
+        idx := row * (cWidth + cPadding) + col;
+        input := SweepValue(op, col + row * 2, cWidth + 4);
+        want := RefNewOp(op, input);
+        got := Buf[idx];
+        if IsNan(want) then
+          AssertTrue(Format('alias op %d expected NaN got %.9g', [op, got]), IsNan(got))
+        else
+        begin
+          err := Abs(got - want) / Max(1.0, Abs(want));
+          AssertTrue(Format('alias op %d got %.9g want %.9g err %.3g',
+            [op, got, want, err]), err <= 1e-5);
+        end;
+      end;
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+end;
+
+procedure TvsmathTranscendentalTests.TestBasicOutOfPlace;
+const
+  cCount = 19;
+  cOps = 9;
+var
+  S, D, Ref: TSingleVec;
+  op, i: Integer;
+  ps, pd, pr: PSingle;
+  err: Double;
+begin
+  if not IsSSE3Present then
+  begin
+    Ignore('CPU has no SSE3 support');
+    exit;
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+  SetLength(S, cCount); SetLength(D, cCount); SetLength(Ref, cCount);
+  for i := 0 to cCount - 1 do
+    S[i] := 0.05 + i * 0.53;
+  ps := @S[0]; pd := @D[0]; pr := @Ref[0];
+  for op := 0 to cOps - 1 do
+  begin
+    for i := 0 to cCount - 1 do
+    begin
+      D[i] := 0;
+      Ref[i] := S[i];
+    end;
+    case op of
+      0: begin MatrixSinTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixSin(pr, cCount * 4, cCount, 1); end;
+      1: begin MatrixCosTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixCos(pr, cCount * 4, cCount, 1); end;
+      2: begin MatrixExpTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixExp(pr, cCount * 4, cCount, 1); end;
+      3: begin MatrixLnTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixLn(pr, cCount * 4, cCount, 1); end;
+      4: begin MatrixLog2To(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixLog2(pr, cCount * 4, cCount, 1); end;
+      5: begin MatrixLog10To(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixLog10(pr, cCount * 4, cCount, 1); end;
+      6: begin MatrixTanhTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixTanh(pr, cCount * 4, cCount, 1); end;
+      7: begin MatrixAtanTo(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixAtan(pr, cCount * 4, cCount, 1); end;
+      8: begin MatrixExp2To(pd, cCount * 4, ps, cCount * 4, cCount, 1); MatrixExp2(pr, cCount * 4, cCount, 1); end;
+    end;
+    for i := 0 to cCount - 1 do
+    begin
+      err := Abs(D[i] - Ref[i]) / Max(1.0, Abs(Ref[i]));
+      AssertTrue(Format('basic to op %d[%d] got %.9g ref %.9g err %.3g',
+        [op, i, D[i], Ref[i], err]), err <= 1e-5);
+    end;
+  end;
+end;
+
+procedure TvsmathTranscendentalTests.TestExtendedCbrtAndAsinh;
+const
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('FPU', 'SSE', 'AVX', 'FMA', 'AVX512');
+  cCbrt: array[0..21] of Single = (
+    1.0e-44, -1.0e-44, 1.0e-40, -1.0e-40, 1.0e-38, -1.0e-38,
+    1.1754944e-38, -1.1754944e-38, 1.0e-20, -1.0e-20,
+    0.5, -0.5, 2.0, -2.0, 8.0, -8.0,
+    1.0e10, -1.0e10, 1.0e20, -1.0e20, 3.4028234e38, -3.4028234e38);
+  cAsinh: array[0..15] of Single = (
+    -1.0e30, -1.0e20, -1.0e10, -100.0, -1.0, -0.5001, -0.4999,
+    0.0, 0.01, 0.249, 0.251, 0.5, 1.0, 100.0, 1.0e20, 1.0e30);
+var
+  lev, i: Integer;
+  v, want, got, err: Double;
+  sg: Single;
+begin
+  if not IsSSE3Present then
+  begin
+    Ignore('CPU has no SSE3 support');
+    exit;
+  end;
+  for lev := 0 to 4 do
+  begin
+    if (lev = 2) and not AVXReady then continue;
+    if (lev = 3) and not FMAReady then continue;
+    if (lev = 4) and not IsAVX512FullPresent then continue;
+    InitMathFunctions(cLevels[lev], False);
+    for i := 0 to High(cCbrt) do
+    begin
+      v := cCbrt[i];
+      sg := cCbrt[i];
+      MatrixCbrt(@sg, SizeOf(Single), 1, 1);
+      got := sg;
+      want := RefNewOp(11, v);
+      err := Abs(got - want) / Max(Abs(want), 1e-30);
+      AssertTrue(Format('%s cbrt %.9g got %.9g want %.9g rel %.3g',
+        [cNames[lev], v, got, want, err]), err <= 1e-5);
+    end;
+    for i := 0 to High(cAsinh) do
+    begin
+      v := cAsinh[i];
+      sg := cAsinh[i];
+      MatrixAsinh(@sg, SizeOf(Single), 1, 1);
+      got := sg;
+      want := RefNewOp(8, v);
+      err := Abs(got - want) / Max(1.0, Abs(want));
+      AssertTrue(Format('%s asinh %.9g got %.9g want %.9g err %.3g',
+        [cNames[lev], v, got, want, err]), err <= 1e-5);
+    end;
+  end;
+  InitMathFunctions(GetBestCPUInstrType, False);
+end;
 
 initialization
 {$IFDEF CPUX64}

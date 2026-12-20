@@ -2,7 +2,9 @@
 
 This is a task-oriented guide to the elementwise transcendental API added in
 vsmath 0.3.0: `sin`, `cos`, `sincos`, `exp`, `ln`/`log2`/`log10`, `tanh`,
-`atan` and `atan2`. It is written for a caller who just wants to compute on a
+`atan` and `atan2`, plus the complete single-precision unary set `exp2`,
+`expm1`, `log1p`, `tan`, `asin`, `acos`, `sinh`, `cosh`, `asinh`, `acosh`,
+`atanh` and `cbrt`. It is written for a caller who just wants to compute on a
 matrix of `Single`; the kernel internals are described in `KNOWN_ISSUES.md` and
 the source.
 
@@ -31,6 +33,18 @@ level automatically.
 | `MatrixTanh` | `tanhf` | unary, in place |
 | `MatrixAtan` | `atanf` | unary, in place |
 | `MatrixAtan2` | `atan2f` | binary, separate output |
+| `MatrixExp2` | `exp2f` | unary, in place |
+| `MatrixExpm1` | `expm1f` | unary, in place |
+| `MatrixLog1p` | `log1pf` | unary, in place |
+| `MatrixTan` | `tanf` | unary, in place |
+| `MatrixAsin` | `asinf` | unary, in place |
+| `MatrixAcos` | `acosf` | unary, in place |
+| `MatrixSinh` | `sinhf` | unary, in place |
+| `MatrixCosh` | `coshf` | unary, in place |
+| `MatrixAsinh` | `asinhf` | unary, in place |
+| `MatrixAcosh` | `acoshf` | unary, in place |
+| `MatrixAtanh` | `atanhf` | unary, in place |
+| `MatrixCbrt` | `cbrtf` | unary, in place |
 
 > **`MatrixLog` is the natural logarithm**, matching C's `log`. It is not
 > base 10. Use `MatrixLog10` for that, or `MatrixLog2` for base 2.
@@ -157,6 +171,18 @@ procedure MatrixLog2 (Dest: PSingle; LineWidth: NativeInt; Width, Height: Native
 procedure MatrixLog10(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 procedure MatrixTanh (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 procedure MatrixAtan (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExp2 (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExpm1(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog1p(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixTan  (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsin (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcos (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixSinh (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCosh (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsinh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcosh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAtanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCbrt (Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 ```
 
 ```pascal
@@ -171,6 +197,33 @@ MatrixLn(@M[0], LineWidth, 5, 3);     // undoes the exp (within tolerance)
 - `MatrixLog2` / `MatrixLog10` are `MatrixLn` followed by an in-place scale by
   `log2(e)` / `log10(e)`. They cost one extra memory pass, not a second
   polynomial.
+
+### 4.1b Out-of-place variants (`Matrix*To`)
+
+Every unary operation also has a `*To` twin with separate source and destination
+line widths:
+
+```pascal
+procedure MatrixTanTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+// likewise MatrixSinTo, MatrixCosTo, MatrixExpTo, MatrixLnTo, MatrixLogTo,
+// MatrixLog2To, MatrixLog10To, MatrixTanhTo, MatrixAtanTo, MatrixExp2To,
+// MatrixExpm1To, MatrixLog1pTo, MatrixAsinTo, MatrixAcosTo, MatrixSinhTo,
+// MatrixCoshTo, MatrixAsinhTo, MatrixAcoshTo, MatrixAtanhTo, MatrixCbrtTo
+```
+
+- `NewDest` is written and `Src` is read. They may alias only when the starting
+  pointers and line widths match (the fused row kernels load each block before
+  storing it, so exact in-place use is safe).
+- On the AVX/FMA/AVX-512 tiers the base operations (`sin`, `cos`, `exp`, `ln`,
+  `log2`, `log10`, `tanh`, `atan`) and the fused operations (`tan`, `expm1`,
+  `log1p`, `sinh`, `cosh`, `atanh`, `asinh`, `acosh`, `cbrt`) use out-of-place
+  row kernels that read `Src` and write `Dest` directly, avoiding a separate
+  copy pass; `exp2` and `log2`/`log10` fold the scale into the exp/log kernel.
+  The remaining `asin`/`acos` paths copy `Src` to `Dest` and run in place.
+  AVX-512 kernels process 16 singles per zmm; the dispatch wrapper handles the
+  0..15 column tail.
+- Padded columns in both buffers are never read or written.
 
 ### 4.2 Sin and cos together
 
@@ -237,6 +290,16 @@ uses). Treat `1e-6` as the working tolerance.
 | `MatrixTanh` | absolute ~3e-8 | relative error near zero is limited by the `1 - 2/(e^2x+1)` form |
 | `MatrixAtan` | absolute ~1e-7 | all finite values |
 | `MatrixAtan2` | absolute ~2.4e-7 | all finite values |
+| `MatrixExp2` | relative ~1e-6 | `ln2 * x` then `exp`; overflow/underflow as `exp` |
+| `MatrixExpm1` | relative ~1e-6 (small `|x|` corrected) | all finite values |
+| `MatrixLog1p` | relative ~1e-6 (small `|x|` corrected) | `x > -1`; `x = -1` is `-Inf`, `x < -1` NaN |
+| `MatrixTan` | relative ~1e-5 | `sin/cos`; `+/-Inf` NaN, poles from the quotient |
+| `MatrixAsin`, `MatrixAcos` | absolute ~1e-6 | valid on `[-1,1]`, outside NaN |
+| `MatrixSinh`, `MatrixCosh` | relative ~1e-6 | `exp(+-x)` composition; overflow to `+/-Inf` |
+| `MatrixAsinh` | relative ~1e-6 | `log(sqrt(1+x^2)+|x|)` with sign restore and small-`x` correction |
+| `MatrixAcosh` | relative ~1e-6 | valid on `[1,+Inf]`, `x < 1` NaN |
+| `MatrixAtanh` | relative ~1e-6 | valid on `(-1,1)`, `+/-1` `+/-Inf`, outside NaN |
+| `MatrixCbrt` | relative ~1e-6 | `exp(ln(|x|)/3)` with sign restore |
 
 Special values (NaN propagates through everything; `log2`/`log10` follow `ln`):
 
@@ -262,9 +325,18 @@ So `MatrixLn(0)` is `-Inf` (C99/Pascal `Ln`), not NaN.
   shares the range reduction and the polynomial work.
 - **`MatrixLog2`/`MatrixLog10` are two passes** (`ln` then scale). If you need
   both, compute `ln` once and scale copies yourself.
-- **Levels:** `itFMA` uses the FMA3 kernels, `itAVX` the AVX2 ones, `itSSE` the
-  4-wide SSE2 ones, `itFPU` the scalar reference. `itFPU` is useful as a
-  reference but is much slower.
+- **Fused AVX/FMA kernels avoid scratch.** On the AVX and FMA tiers `tan`,
+  `expm1`, `log1p`, `sinh`, `cosh`, `atanh`, `asinh`, `acosh` and `cbrt` are
+  fused single-pass row kernels and allocate nothing; the `*To` variants skip
+  the source-to-destination copy as well. `asinh` uses
+  `log(ax + sqrt(1 + ax^2))` with a small-|x| series (no divisions), and `cbrt`
+  uses a bit-hack seed with three Newton iterations on a single pass. The FMA
+  tier evaluates the hot polynomials with memory-operand FMA constants. On the
+  SSE tier the composed paths allocate scratch and free it before returning.
+- **Levels:** `itAVX512` uses 16-lane AVX-512F/DQ/BW/VL row kernels (gated by
+  `IsAVX512FullPresent`), `itFMA` the FMA3 kernels, `itAVX` the AVX2 ones,
+  `itSSE` the 4-wide SSE2 ones, `itFPU` the scalar reference. `itFPU` is
+  useful as a reference but is much slower.
 - **Widths smaller than the lane width** (8 for AVX/FMA, 4 for SSE) run entirely
   in the scalar tail. That is correct, just not vectorised.
 - No allocation, no locks and no alignment requirement; padded rows are

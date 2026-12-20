@@ -61,6 +61,7 @@ begin
     P.Targets.AddUnit('ASMMoveOperationsSinglex64.pas');
     P.Targets.AddUnit('ASMVecConvolveSinglex64.pas');
     P.Targets.AddUnit('ASMVecDistSinglex64.pas');
+    P.Targets.AddUnit('AVX512MatrixTranscendentalOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXFFT.pas');
     P.Targets.AddUnit('AVXMatrixAbsOperationsSinglex64.pas');
     P.Targets.AddUnit('AVXMatrixAddSubOperationsSinglex64.pas');

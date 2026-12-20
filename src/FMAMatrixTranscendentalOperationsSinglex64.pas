@@ -69,6 +69,20 @@ procedure FMAMatrixAtanAligned(Dest : PSingle; const LineWidth, Width, Height : 
 // One contiguous row of atan2(y, x); Count must be a positive multiple of 8.
 procedure FMAVecAtan2(Dest, Y, X : PSingle; Count : NativeInt); assembler;
 
+// Out-of-place FMA row kernels for the base operations and fused
+// exp2/log2/log10 (Scale multiplies the input for exp, the output for log).
+procedure FMAMatrixSinRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixCosRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixTanhRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixAtanRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixExpScaledRow(Dest, Src : PSingle; Width : NativeInt; Scale : PSingle); assembler;
+procedure FMAMatrixLogScaledRow(Dest, Src : PSingle; Width : NativeInt; Scale : PSingle); assembler;
+procedure FMAMatrixTanRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixAsinhRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixSinhCoshRow(SinhDest, CosDest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixExpm1Row(Dest, Src : PSingle; Width : NativeInt); assembler;
+procedure FMAMatrixLog1pRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+
 {$ENDIF}
 
 implementation
@@ -953,6 +967,949 @@ asm
       add r9, 32;
       sub r10, 8;
       jnz @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+// ---------------------------------------------------------------------------
+// Out-of-place FMA row kernels
+// ---------------------------------------------------------------------------
+
+procedure FMAMatrixSinRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   vpxor ymm9, ymm9, ymm9;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [rdx + rax];
+      vandps ymm2, ymm0, [rip + cTrigSign8];
+      vandps ymm0, ymm0, [rip + cAbsMask8];
+
+      vmulps ymm1, ymm0, [rip + cTrigFourOverPi_8];
+
+      vcvttps2dq ymm3, ymm1;
+      vpaddd ymm3, ymm3, [rip + cTrigI1_8];
+      vpand ymm3, ymm3, [rip + cTrigIInv1_8];
+      vcvtdq2ps ymm1, ymm3;
+
+      vpand ymm4, ymm3, [rip + cTrigI4_8];
+      vpslld ymm4, ymm4, 29;
+      vpand ymm5, ymm3, [rip + cTrigI2_8];
+      vpcmpeqd ymm5, ymm5, ymm9;
+      vxorps ymm2, ymm2, ymm4;
+
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP1_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP2_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP3_8];
+
+      vmulps ymm6, ymm0, ymm0;
+
+      vmovups ymm7, [rip + cTrigCosP0_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP1_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP2_8];
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm10, ymm6, [rip + cTrigHalf_8];
+      vsubps ymm7, ymm7, ymm10;
+      vaddps ymm7, ymm7, [rip + cTrigOne_8];
+
+      vmovups ymm8, [rip + cTrigSinP0_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP1_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP2_8];
+      vmulps ymm8, ymm8, ymm6;
+      vfmadd213ps ymm8, ymm0, ymm0;
+
+      vandps ymm1, ymm5, ymm8;
+      vandnps ymm7, ymm5, ymm7;
+      vorps ymm1, ymm1, ymm7;
+      vxorps ymm1, ymm1, ymm2;
+
+      vmovups [rcx + rax], ymm1;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixCosRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   vpxor ymm9, ymm9, ymm9;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [rdx + rax];
+      vandps ymm0, ymm0, [rip + cAbsMask8];
+
+      vmulps ymm1, ymm0, [rip + cTrigFourOverPi_8];
+
+      vcvttps2dq ymm3, ymm1;
+      vpaddd ymm3, ymm3, [rip + cTrigI1_8];
+      vpand ymm3, ymm3, [rip + cTrigIInv1_8];
+      vcvtdq2ps ymm1, ymm3;
+
+      vpsubd ymm3, ymm3, [rip + cTrigI2_8];
+      vpandn ymm4, ymm3, [rip + cTrigI4_8];
+      vpslld ymm4, ymm4, 29;
+      vpand ymm5, ymm3, [rip + cTrigI2_8];
+      vpcmpeqd ymm5, ymm5, ymm9;
+
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP1_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP2_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP3_8];
+
+      vmulps ymm6, ymm0, ymm0;
+
+      vmovups ymm7, [rip + cTrigCosP0_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP1_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP2_8];
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm10, ymm6, [rip + cTrigHalf_8];
+      vsubps ymm7, ymm7, ymm10;
+      vaddps ymm7, ymm7, [rip + cTrigOne_8];
+
+      vmovups ymm8, [rip + cTrigSinP0_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP1_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP2_8];
+      vmulps ymm8, ymm8, ymm6;
+      vfmadd213ps ymm8, ymm0, ymm0;
+
+      vandps ymm1, ymm5, ymm8;
+      vandnps ymm7, ymm5, ymm7;
+      vorps ymm1, ymm1, ymm7;
+      vxorps ymm1, ymm1, ymm4;
+
+      vmovups [rcx + rax], ymm1;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixTanhRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm11, [rdx + rax];
+      vmovaps ymm0, ymm11;
+      vandps ymm0, ymm0, [rip + cAbsMask8];
+      vaddps ymm0, ymm0, ymm0;
+
+      vminps ymm0, ymm0, [rip + cTrigExpHi_8];
+      vmaxps ymm0, ymm0, [rip + cTrigExpLo_8];
+
+      vmulps ymm1, ymm0, [rip + cTrigLog2EF_8];
+      vroundps ymm1, ymm1, 0;
+      vcvttps2dq ymm2, ymm1;
+
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC1_8];
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC2_8];
+
+      vmulps ymm4, ymm0, ymm0;
+
+      vmovups ymm5, [rip + cTrigExpP0_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP1_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP2_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP3_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP4_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP5_8];
+      vfmadd213ps ymm5, ymm4, ymm0;
+      vaddps ymm5, ymm5, [rip + cTrigOne_8];
+
+      vpaddd ymm2, ymm2, [rip + cTrigI127_8];
+      vpslld ymm2, ymm2, 23;
+      vmulps ymm5, ymm5, ymm2;
+
+      vaddps ymm5, ymm5, [rip + cTrigOne_8];
+      vmovups ymm6, [rip + cTrigTwo_8];
+      vdivps ymm5, ymm6, ymm5;
+      vmovups ymm6, [rip + cTrigOne_8];
+      vsubps ymm5, ymm6, ymm5;
+
+      vandps ymm0, ymm11, [rip + cTrigSign8];
+      vorps ymm5, ymm5, ymm0;
+
+      vcmpps ymm6, ymm11, ymm11, 3;
+      vorps ymm5, ymm5, ymm6;
+
+      vmovups [rcx + rax], ymm5;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixAtanRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [rdx + rax];
+      vandps ymm1, ymm0, [rip + cTrigSign8];
+      vandps ymm2, ymm0, [rip + cAbsMask8];
+
+      vbroadcastss ymm7, [rip + cTrigOne];
+      vcmpps ymm6, ymm2, ymm7, 30;
+      vdivps ymm7, ymm7, ymm2;
+      vblendvps ymm3, ymm2, ymm7, ymm6;
+
+      vcmpps ymm8, ymm3, [rip + cTrigTanPi8_8], 30;
+      vsubps ymm9, ymm3, [rip + cTrigOne_8];
+      vaddps ymm10, ymm3, [rip + cTrigOne_8];
+      vdivps ymm9, ymm9, ymm10;
+      vblendvps ymm4, ymm3, ymm9, ymm8;
+
+      vmulps ymm5, ymm4, ymm4;
+
+      vmovups ymm10, [rip + cTrigAtanP6_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP5_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP4_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP3_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP2_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP1_8];
+      vfmadd213ps ymm10, ymm5, [rip + cTrigAtanP0_8];
+      vmulps ymm10, ymm10, ymm5;
+      vfmadd213ps ymm10, ymm4, ymm4;
+
+      vaddps ymm7, ymm10, [rip + cTrigPiOver4_8];
+      vblendvps ymm10, ymm10, ymm7, ymm8;
+
+      vmovups ymm7, [rip + cTrigPiOver2_8];
+      vsubps ymm7, ymm7, ymm10;
+      vblendvps ymm10, ymm10, ymm7, ymm6;
+
+      vandps ymm10, ymm10, [rip + cAbsMask8];
+      vorps ymm4, ymm10, ymm1;
+
+      vmovups [rcx + rax], ymm4;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixExpScaledRow(Dest, Src : PSingle; Width : NativeInt; Scale : PSingle); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r9, rcx;
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   vbroadcastss ymm14, [r9];
+   xor rax, rax;
+   @@loop:
+      vmovups ymm11, [rdx + rax];
+      vmulps ymm11, ymm11, ymm14;
+      vmovaps ymm0, ymm11;
+
+      vminps ymm0, ymm0, [rip + cTrigExpHi_8];
+      vmaxps ymm0, ymm0, [rip + cTrigExpLo_8];
+
+      vmulps ymm1, ymm0, [rip + cTrigLog2EF_8];
+      vroundps ymm1, ymm1, 0;
+      vcvttps2dq ymm2, ymm1;
+
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC1_8];
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC2_8];
+
+      vmulps ymm4, ymm0, ymm0;
+
+      vmovups ymm5, [rip + cTrigExpP0_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP1_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP2_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP3_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP4_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP5_8];
+      vfmadd213ps ymm5, ymm4, ymm0;
+      vaddps ymm5, ymm5, [rip + cTrigOne_8];
+
+      vpaddd ymm2, ymm2, [rip + cTrigI127_8];
+      vpslld ymm2, ymm2, 23;
+      vmulps ymm5, ymm5, ymm2;
+
+      vcmpps ymm6, ymm11, [rip + cTrigExpOver_8], 14;
+      vmovups ymm7, [rip + cTrigPosInf8];
+      vblendvps ymm5, ymm5, ymm7, ymm6;
+
+      vcmpps ymm6, ymm11, [rip + cTrigExpUnder_8], 1;
+      vxorps ymm7, ymm7, ymm7;
+      vblendvps ymm5, ymm5, ymm7, ymm6;
+
+      vcmpps ymm6, ymm11, ymm11, 3;
+      vorps ymm5, ymm5, ymm6;
+
+      vmovups [rcx + rax], ymm5;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixLogScaledRow(Dest, Src : PSingle; Width : NativeInt; Scale : PSingle); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r9, rcx;
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   vbroadcastss ymm14, [r9];
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [rdx + rax];
+      vmovaps ymm11, ymm0;
+
+      vmaxps ymm0, ymm0, [rip + cTrigMinNormPos_8];
+
+      vmovdqa ymm2, ymm0;
+      vpsrld ymm2, ymm2, 23;
+      vpand ymm0, ymm0, [rip + cTrigInvMant8];
+      vorps ymm0, ymm0, [rip + cTrigHalf_8];
+
+      vpsubd ymm2, ymm2, [rip + cTrigI127_8];
+      vcvtdq2ps ymm2, ymm2;
+      vbroadcastss ymm3, [rip + cTrigOne];
+      vaddps ymm2, ymm2, ymm3;
+
+      vcmpps ymm4, ymm0, [rip + cTrigSqrtHalf_8], 1;
+      vandps ymm5, ymm0, ymm4;
+      vsubps ymm0, ymm0, ymm3;
+      vandps ymm6, ymm3, ymm4;
+      vsubps ymm2, ymm2, ymm6;
+      vaddps ymm0, ymm0, ymm5;
+
+      vmulps ymm6, ymm0, ymm0;
+
+      vmovups ymm5, [rip + cTrigLogP0_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP1_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP2_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP3_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP4_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP5_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP6_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP7_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP8_8];
+      vmulps ymm5, ymm5, ymm0;
+      vmulps ymm5, ymm5, ymm6;
+
+      vmulps ymm7, ymm2, [rip + cTrigLogQ1_8];
+      vaddps ymm5, ymm5, ymm7;
+
+      vmulps ymm7, ymm6, [rip + cTrigHalf_8];
+      vsubps ymm5, ymm5, ymm7;
+
+      vmulps ymm7, ymm2, [rip + cTrigLogQ2_8];
+
+      vaddps ymm0, ymm0, ymm5;
+      vaddps ymm0, ymm0, ymm7;
+
+      vxorps ymm8, ymm8, ymm8;
+      vcmpps ymm8, ymm11, ymm8, 17;
+      vorps ymm0, ymm0, ymm8;
+      vxorps ymm8, ymm8, ymm8;
+      vcmpps ymm8, ymm11, ymm8, 0;
+      vmovups ymm9, [rip + cTrigNegInf8];
+      vblendvps ymm0, ymm0, ymm9, ymm8;
+
+      vcmpps ymm9, ymm11, ymm11, 3;
+      vorps ymm0, ymm0, ymm9;
+
+      vmovups ymm9, [rip + cTrigPosInf8];
+      vcmpps ymm8, ymm11, ymm9, 0;
+      vblendvps ymm0, ymm0, ymm9, ymm8;
+
+      vmulps ymm0, ymm0, ymm14;
+      vmovups [rcx + rax], ymm0;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+// ---------------------------------------------------------------------------
+// Fused FMA row kernels: tan, asinh and sinh/cosh
+// ---------------------------------------------------------------------------
+
+procedure FMAMatrixTanRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   vpxor ymm9, ymm9, ymm9;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [rdx + rax];
+      vandps ymm2, ymm0, [rip + cTrigSign8];
+      vandps ymm0, ymm0, [rip + cAbsMask8];
+
+      vmulps ymm1, ymm0, [rip + cTrigFourOverPi_8];
+
+      vcvttps2dq ymm3, ymm1;
+      vpaddd ymm3, ymm3, [rip + cTrigI1_8];
+      vpand ymm3, ymm3, [rip + cTrigIInv1_8];
+      vcvtdq2ps ymm1, ymm3;
+
+      vmovdqa ymm12, ymm3;
+      vpand ymm4, ymm3, [rip + cTrigI4_8];
+      vpslld ymm4, ymm4, 29;
+      vpand ymm5, ymm3, [rip + cTrigI2_8];
+      vpcmpeqd ymm5, ymm5, ymm9;
+      vxorps ymm2, ymm2, ymm4;
+
+      vpsubd ymm3, ymm12, [rip + cTrigI2_8];
+      vpandn ymm4, ymm3, [rip + cTrigI4_8];
+      vpslld ymm4, ymm4, 29;
+
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP1_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP2_8];
+      vfmadd231ps ymm0, ymm1, [rip + cTrigDP3_8];
+
+      vmulps ymm6, ymm0, ymm0;
+
+      vmovups ymm7, [rip + cTrigCosP0_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP1_8];
+      vfmadd213ps ymm7, ymm6, [rip + cTrigCosP2_8];
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm7, ymm7, ymm6;
+      vmulps ymm10, ymm6, [rip + cTrigHalf_8];
+      vsubps ymm7, ymm7, ymm10;
+      vaddps ymm7, ymm7, [rip + cTrigOne_8];
+
+      vmovups ymm8, [rip + cTrigSinP0_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP1_8];
+      vfmadd213ps ymm8, ymm6, [rip + cTrigSinP2_8];
+      vmulps ymm8, ymm8, ymm6;
+      vfmadd213ps ymm8, ymm0, ymm0;
+
+      vandps ymm10, ymm5, ymm8;
+      vandnps ymm13, ymm5, ymm7;
+      vorps ymm10, ymm10, ymm13;
+      vxorps ymm10, ymm10, ymm2;
+
+      vandps ymm11, ymm5, ymm7;
+      vandnps ymm13, ymm5, ymm8;
+      vorps ymm11, ymm11, ymm13;
+      vxorps ymm11, ymm11, ymm4;
+
+      vdivps ymm10, ymm10, ymm11;
+      vmovups [rcx + rax], ymm10;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixAsinhRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm10, [rdx + rax];
+      vandps ymm11, ymm10, [rip + cTrigSign8];
+      vandps ymm12, ymm10, [rip + cAbsMask8];
+
+      vminps ymm1, ymm12, [rip + cTrigAsinhLarge_8];
+      vmulps ymm2, ymm1, ymm1;
+      vaddps ymm3, ymm2, [rip + cTrigOne_8];
+      vsqrtps ymm3, ymm3;
+      vaddps ymm0, ymm1, ymm3;
+
+      vcmpps ymm14, ymm12, [rip + cTrigAsinhLarge_8], 14;
+      vblendvps ymm0, ymm0, ymm12, ymm14;
+      vxorps ymm9, ymm9, ymm9;
+      vblendvps ymm9, ymm9, [rip + cTrigLn2_8], ymm14;
+
+      vmovdqa ymm2, ymm0;
+      vpsrld ymm2, ymm2, 23;
+      vpand ymm0, ymm0, [rip + cTrigInvMant8];
+      vorps ymm0, ymm0, [rip + cTrigHalf_8];
+
+      vpsubd ymm2, ymm2, [rip + cTrigI127_8];
+      vcvtdq2ps ymm2, ymm2;
+      vmovups ymm3, [rip + cTrigOne_8];
+      vaddps ymm2, ymm2, ymm3;
+
+      vcmpps ymm4, ymm0, [rip + cTrigSqrtHalf_8], 1;
+      vandps ymm5, ymm0, ymm4;
+      vsubps ymm0, ymm0, ymm3;
+      vandps ymm6, ymm3, ymm4;
+      vsubps ymm2, ymm2, ymm6;
+      vaddps ymm0, ymm0, ymm5;
+
+      vmulps ymm6, ymm0, ymm0;
+
+      vmovups ymm5, [rip + cTrigLogP0_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP1_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP2_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP3_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP4_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP5_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP6_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP7_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigLogP8_8];
+      vmulps ymm5, ymm5, ymm0;
+      vmulps ymm5, ymm5, ymm6;
+
+      vfmadd231ps ymm5, ymm2, [rip + cTrigLogQ1_8];
+      vfnmadd231ps ymm5, ymm6, [rip + cTrigHalf_8];
+      vaddps ymm0, ymm0, ymm5;
+      vfmadd231ps ymm0, ymm2, [rip + cTrigLogQ2_8];
+      vaddps ymm0, ymm0, ymm9;
+
+      vmulps ymm13, ymm12, ymm12;
+      vmovups ymm14, [rip + cTrigAsinhS9_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigAsinhS7_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigAsinhS5_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigAsinhS3_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigOne_8];
+      vmulps ymm14, ymm14, ymm12;
+
+      vcmpps ymm8, ymm12, [rip + cTrigQuarter_8], 1;
+      vblendvps ymm0, ymm0, ymm14, ymm8;
+
+      vmovups ymm7, [rip + cTrigPosInf8];
+      vcmpps ymm8, ymm12, ymm7, 0;
+      vblendvps ymm0, ymm0, ymm7, ymm8;
+
+      vcmpps ymm8, ymm10, ymm10, 3;
+      vorps ymm0, ymm0, ymm8;
+
+      vorps ymm0, ymm0, ymm11;
+
+      vmovups [rcx + rax], ymm0;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixSinhCoshRow(SinhDest, CosDest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r9, rcx;
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r9, 2;
+   test r9, r9;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm0, [r8 + rax];
+      vandps ymm11, ymm0, [rip + cTrigSign8];
+      vandps ymm10, ymm0, [rip + cAbsMask8];
+
+      vminps ymm1, ymm10, [rip + cTrigExpHi_8];
+
+      vmulps ymm2, ymm1, [rip + cTrigLog2EF_8];
+      vroundps ymm2, ymm2, 0;
+      vcvttps2dq ymm3, ymm2;
+
+      vfnmadd231ps ymm1, ymm2, [rip + cTrigExpC1_8];
+      vfnmadd231ps ymm1, ymm2, [rip + cTrigExpC2_8];
+
+      vmulps ymm4, ymm1, ymm1;
+
+      vmovups ymm5, [rip + cTrigExpP0_8];
+      vfmadd213ps ymm5, ymm1, [rip + cTrigExpP1_8];
+      vfmadd213ps ymm5, ymm1, [rip + cTrigExpP2_8];
+      vfmadd213ps ymm5, ymm1, [rip + cTrigExpP3_8];
+      vfmadd213ps ymm5, ymm1, [rip + cTrigExpP4_8];
+      vfmadd213ps ymm5, ymm1, [rip + cTrigExpP5_8];
+      vfmadd213ps ymm5, ymm4, ymm1;
+      vaddps ymm5, ymm5, [rip + cTrigOne_8];
+
+      vpaddd ymm3, ymm3, [rip + cTrigI127_8];
+      vpslld ymm3, ymm3, 23;
+      vmulps ymm6, ymm5, ymm3;
+
+      vmovups ymm7, [rip + cTrigOne_8];
+      vdivps ymm7, ymm7, ymm6;
+
+      vmovups ymm15, [rip + cTrigHalf_8];
+      vsubps ymm5, ymm6, ymm7;
+      vmulps ymm5, ymm5, ymm15;
+      vaddps ymm12, ymm6, ymm7;
+      vmulps ymm12, ymm12, ymm15;
+
+      vmulps ymm13, ymm10, ymm10;
+      vmovups ymm14, [rip + cTrigSinhC9_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigSinhC7_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigSinhC5_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigSinhC3_8];
+      vfmadd213ps ymm14, ymm13, [rip + cTrigOne_8];
+      vmulps ymm14, ymm14, ymm10;
+
+      vmovups ymm15, [rip + cTrigCoshC8_8];
+      vfmadd213ps ymm15, ymm13, [rip + cTrigCoshC6_8];
+      vfmadd213ps ymm15, ymm13, [rip + cTrigCoshC4_8];
+      vfmadd213ps ymm15, ymm13, [rip + cTrigCoshC2_8];
+      vfmadd213ps ymm15, ymm13, [rip + cTrigOne_8];
+
+      vcmpps ymm8, ymm10, [rip + cTrigHalf_8], 1;
+      vblendvps ymm5, ymm5, ymm14, ymm8;
+      vblendvps ymm12, ymm12, ymm15, ymm8;
+
+      vcmpps ymm8, ymm10, [rip + cTrigExpOver_8], 14;
+      vmovups ymm7, [rip + cTrigPosInf8];
+      vblendvps ymm5, ymm5, ymm7, ymm8;
+      vblendvps ymm12, ymm12, ymm7, ymm8;
+
+      vcmpps ymm8, ymm0, ymm0, 3;
+      vorps ymm5, ymm5, ymm8;
+      vorps ymm12, ymm12, ymm8;
+
+      vorps ymm5, ymm5, ymm11;
+
+      test rdx, rdx;
+      jz @@skipcos;
+      vmovups [rdx + rax], ymm12;
+   @@skipcos:
+      test rcx, rcx;
+      jz @@skipsin;
+      vmovups [rcx + rax], ymm5;
+   @@skipsin:
+      add rax, 32;
+      cmp rax, r9;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixExpm1Row(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm11, [rdx + rax];
+      vmovaps ymm0, ymm11;
+
+      vminps ymm0, ymm0, [rip + cTrigExpHi_8];
+      vmaxps ymm0, ymm0, [rip + cTrigExpLo_8];
+
+      vmulps ymm1, ymm0, [rip + cTrigLog2EF_8];
+      vroundps ymm1, ymm1, 0;
+      vcvttps2dq ymm2, ymm1;
+
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC1_8];
+      vfnmadd231ps ymm0, ymm1, [rip + cTrigExpC2_8];
+
+      vmulps ymm4, ymm0, ymm0;
+
+      vmovups ymm5, [rip + cTrigExpP0_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP1_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP2_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP3_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP4_8];
+      vfmadd213ps ymm5, ymm0, [rip + cTrigExpP5_8];
+      vfmadd213ps ymm5, ymm4, ymm0;
+      vaddps ymm5, ymm5, [rip + cTrigOne_8];
+
+      vpaddd ymm2, ymm2, [rip + cTrigI127_8];
+      vpslld ymm2, ymm2, 23;
+      vmulps ymm5, ymm5, ymm2;
+
+      vmovups ymm6, [rip + cTrigOne_8];
+      vsubps ymm9, ymm5, ymm6;
+
+      vmovups ymm6, [rip + cTrigExpM1C7_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigExpM1C6_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigExpM1C5_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigExpM1C4_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigExpM1C3_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigExpM1C2_8];
+      vfmadd213ps ymm6, ymm11, [rip + cTrigOne_8];
+      vmulps ymm6, ymm6, ymm11;
+
+      vandps ymm8, ymm11, [rip + cAbsMask8];
+      vcmpps ymm8, ymm8, [rip + cTrigQuarter_8], 1;
+      vblendvps ymm9, ymm9, ymm6, ymm8;
+
+      vcmpps ymm8, ymm11, [rip + cTrigExpOver_8], 14;
+      vmovups ymm7, [rip + cTrigPosInf8];
+      vblendvps ymm9, ymm9, ymm7, ymm8;
+
+      vcmpps ymm8, ymm11, [rip + cTrigExpUnder_8], 1;
+      vmovups ymm7, [rip + cTrigNegOne_8];
+      vblendvps ymm9, ymm9, ymm7, ymm8;
+
+      vcmpps ymm8, ymm11, ymm11, 3;
+      vorps ymm9, ymm9, ymm8;
+
+      vmovups [rcx + rax], ymm9;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
+
+   @@done:
+   ldmxcsr SavedMXCSR;
+   vzeroupper;
+end;
+
+procedure FMAMatrixLog1pRow(Dest, Src : PSingle; Width : NativeInt); assembler;
+var
+   SavedMXCSR, MaskedMXCSR : LongWord;
+asm
+   {$IFDEF UNIX}
+   mov r8, rdx;
+   mov rdx, rsi;
+   mov rcx, rdi;
+   {$ENDIF}
+
+   stmxcsr SavedMXCSR;
+   mov eax, SavedMXCSR;
+   or eax, $1F80;
+   mov MaskedMXCSR, eax;
+   ldmxcsr MaskedMXCSR;
+
+   shl r8, 2;
+   test r8, r8;
+   jle @@done;
+   xor rax, rax;
+   @@loop:
+      vmovups ymm10, [rdx + rax];
+      vmovups ymm15, [rip + cTrigOne_8];
+      vaddps ymm0, ymm10, ymm15;
+      vsubps ymm12, ymm15, ymm0;
+      vaddps ymm12, ymm12, ymm10;
+
+      vandps ymm1, ymm0, [rip + cAbsMask8];
+      vcmpps ymm13, ymm1, [rip + cTrigMinNormPos_8], 1;
+      vmulps ymm4, ymm1, [rip + cTrigLogSubScale_8];
+      vblendvps ymm1, ymm1, ymm4, ymm13;
+
+      vmovdqa ymm2, ymm1;
+      vpsrld ymm2, ymm2, 23;
+      vpand ymm2, ymm2, [rip + cTrigI255_8];
+      vpsubd ymm2, ymm2, [rip + cTrigI127_8];
+      vcvtdq2ps ymm2, ymm2;
+      vsubps ymm4, ymm2, [rip + cTrigLogSubExp_8];
+      vblendvps ymm2, ymm2, ymm4, ymm13;
+
+      vpand ymm3, ymm1, [rip + cTrigMantMask8];
+      vpor ymm3, ymm3, [rip + cTrigExpOne8];
+      vcmpps ymm14, ymm3, [rip + cTrigSqrt2_8], 14;
+      vmulps ymm4, ymm3, [rip + cTrigHalf_8];
+      vblendvps ymm3, ymm3, ymm4, ymm14;
+      vaddps ymm4, ymm2, [rip + cTrigOne_8];
+      vblendvps ymm2, ymm2, ymm4, ymm14;
+
+      vmovups ymm15, [rip + cTrigOne_8];
+      vsubps ymm4, ymm3, ymm15;
+      vaddps ymm5, ymm3, ymm15;
+      vdivps ymm4, ymm4, ymm5;
+      vmulps ymm5, ymm4, ymm4;
+
+      vmovups ymm6, [rip + cTrigLogZ9_8];
+      vfmadd213ps ymm6, ymm5, [rip + cTrigLogZ7_8];
+      vfmadd213ps ymm6, ymm5, [rip + cTrigLogZ5_8];
+      vfmadd213ps ymm6, ymm5, [rip + cTrigLogZ3_8];
+      vfmadd213ps ymm6, ymm5, [rip + cTrigOne_8];
+      vmulps ymm6, ymm6, ymm4;
+      vaddps ymm6, ymm6, ymm6;
+
+      vfmadd231ps ymm6, ymm2, [rip + cTrigLogQ1_8];
+      vfmadd231ps ymm6, ymm2, [rip + cTrigLogQ2_8];
+
+      vdivps ymm7, ymm12, ymm0;
+      vaddps ymm6, ymm6, ymm7;
+
+      vcmpps ymm8, ymm10, [rip + cTrigNegOne_8], 0;
+      vmovups ymm7, [rip + cTrigNegInf8];
+      vblendvps ymm6, ymm6, ymm7, ymm8;
+
+      vcmpps ymm8, ymm10, [rip + cTrigNegOne_8], 1;
+      vorps ymm6, ymm6, ymm8;
+
+      vmovups ymm7, [rip + cTrigPosInf8];
+      vcmpps ymm8, ymm10, ymm7, 0;
+      vblendvps ymm6, ymm6, ymm7, ymm8;
+
+      vxorps ymm9, ymm9, ymm9;
+      vcmpps ymm8, ymm10, ymm9, 0;
+      vblendvps ymm6, ymm6, ymm10, ymm8;
+
+      vcmpps ymm8, ymm10, ymm10, 3;
+      vorps ymm6, ymm6, ymm8;
+
+      vmovups [rcx + rax], ymm6;
+      add rax, 32;
+      cmp rax, r8;
+      jb @@loop;
 
    @@done:
    ldmxcsr SavedMXCSR;

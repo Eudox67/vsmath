@@ -40,7 +40,7 @@ uses
   MatrixConstSingle;
 
 type
-  TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
+  TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
 
 // memory
 
@@ -93,6 +93,66 @@ procedure MatrixAtan2(Dest: PSingle; DestLineWidth: NativeInt;
                       Y: PSingle; YLineWidth: NativeInt;
                       X: PSingle; XLineWidth: NativeInt;
                       Width, Height: NativeInt);
+procedure MatrixExp2(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExpm1(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog1p(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixTan(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsin(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcos(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixSinh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCosh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsinh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcosh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAtanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCbrt(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+
+// Out-of-place variants. Src is read and Dest is written; the two may alias
+// only when the line widths and starting pointers match. For the fused
+// AVX/FMA kernels (Tan, Expm1, Log1p, Sinh, Cosh, Atanh, Asinh, Acosh) the
+// row kernel reads Src and writes Dest directly, so no Src->Dest copy pass
+// is needed. The remaining operations copy then run their in-place kernel.
+procedure MatrixSinTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCosTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExpTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLnTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLogTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog2To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog10To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixTanhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAtanTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExp2To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixExpm1To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixLog1pTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixTanTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsinTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcosTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixSinhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCoshTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAsinhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAcoshTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixAtanhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+procedure MatrixCbrtTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
 
 // reductions
 
@@ -146,6 +206,7 @@ uses
   ASMMatrixTranscendentalOperationsSinglex64,
   AVXMatrixTranscendentalOperationsSinglex64,
   FMAMatrixTranscendentalOperationsSinglex64,
+  AVX512MatrixTranscendentalOperationsSinglex64,
   ASMMoveOperationsSinglex64,
   AVXMoveOperationsSinglex64,
   ASMMatrixAddSubOperationsSinglex64,
@@ -194,6 +255,9 @@ type
   TMatrixUnaryKernel   = procedure(Dest: PSingle; const LineWidth, Width, Height: NativeInt);
   TMatrixSinCosKernel  = procedure(SinDest, CosDest: PSingle; const LineWidth, Width, Height: NativeInt);
   TAtan2RowKernel      = procedure(Dest, Y, X: PSingle; Count: NativeInt);
+  TUnaryRowKernel      = procedure(Dest, Src: PSingle; Count: NativeInt);
+  TUnaryRowScaledKernel = procedure(Dest, Src: PSingle; Count: NativeInt; Scale: PSingle);
+  TSinhCoshRowKernel   = procedure(SinhDest, CosDest, Src: PSingle; Count: NativeInt);
   TMatrixMinMaxKernel  = function(mt: PSingle; width, height: NativeInt; const LineWidth: NativeInt): Single;
   TMatrixReduceKernel  = procedure(dest: PSingle; const destLineWidth: NativeInt; Src: PSingle; const srcLineWidth: NativeInt; width, height: NativeInt);
   TNorm2Kernel         = function(dest: PSingle; const LineWidth: NativeInt; Width, height: NativeInt): Single;
@@ -235,6 +299,20 @@ var
   gAtan              : TMatrixUnaryKernel;
   gSinCos            : TMatrixSinCosKernel;
   gAtan2             : TAtan2RowKernel;
+  gTanRow            : TUnaryRowKernel;
+  gExpm1Row          : TUnaryRowKernel;
+  gLog1pRow          : TUnaryRowKernel;
+  gAtanhRow          : TUnaryRowKernel;
+  gAsinhRow          : TUnaryRowKernel;
+  gAcoshRow          : TUnaryRowKernel;
+  gSinhCoshRow       : TSinhCoshRowKernel;
+  gSinRow            : TUnaryRowKernel;
+  gCosRow            : TUnaryRowKernel;
+  gTanhRow           : TUnaryRowKernel;
+  gAtanRow           : TUnaryRowKernel;
+  gCbrtRow           : TUnaryRowKernel;
+  gExpRow            : TUnaryRowScaledKernel;
+  gLogRow            : TUnaryRowScaledKernel;
   gTrigLane          : NativeInt;   // 8 for AVX/FMA, 4 for SSE (or the scalar path)
   gAtan2Lane         : NativeInt;
   gMax, gMin         : TMatrixMinMaxKernel;
@@ -400,7 +478,10 @@ begin
     Result := ArcTan2(y, x);
 end;
 
-// 0 = sqrt, 1 = abs, 2 = sin, 3 = cos, 4 = exp, 5 = ln, 6 = tanh.
+// 0 = sqrt, 1 = abs, 2 = sin, 3 = cos, 4 = exp, 5 = ln, 6 = tanh,
+// 7 = atan, 8 = exp2, 9 = expm1, 10 = log1p, 11 = tan, 12 = asin,
+// 13 = acos, 14 = sinh, 15 = cosh, 16 = asinh, 17 = acosh,
+// 18 = atanh, 19 = cbrt.
 // The transcendental cases evaluate in Double: this is the itFPU reference and
 // the column tail of the vector kernels, not a hot loop. The special values are
 // handled explicitly because FPC runs with the FP exceptions unmasked: a raw
@@ -444,6 +525,55 @@ begin
          Result := t;
        end;
     7: Result := ArcTan(dv);
+    8: if dv * Ln(2.0) >= Double(cTrigExpOver) then Result := Infinity
+       else if dv * Ln(2.0) <= Double(cTrigExpUnder) then Result := 0
+       else Result := Exp(dv * Ln(2.0));
+    9: if dv >= Double(cTrigExpOver) then Result := Infinity
+       else if dv <= Double(cTrigExpUnder) then Result := -1.0
+       else Result := ExpM1(dv);
+    10: begin
+          if IsInfinite(dv) then
+          begin
+            if dv > 0 then Result := Infinity else Result := NaN;
+          end
+          else if dv = -1.0 then Result := NegInfinity
+          else if dv < -1.0 then Result := NaN
+          else Result := LnXP1(dv);
+        end;
+    11: if IsInfinite(dv) then Result := NaN
+        else Result := Sin(dv) / Cos(dv);
+    12: if (dv < -1.0) or (dv > 1.0) then Result := NaN
+        else if dv = 1.0 then Result := Pi / 2.0
+        else if dv = -1.0 then Result := -Pi / 2.0
+        else Result := ArcSin(dv);
+    13: if (dv < -1.0) or (dv > 1.0) then Result := NaN
+        else if dv = 1.0 then Result := 0.0
+        else if dv = -1.0 then Result := Pi
+        else Result := ArcCos(dv);
+    14: if dv > 89.4 then Result := Infinity
+        else if dv < -89.4 then Result := NegInfinity
+        else Result := Sinh(dv);
+    15: begin
+          ax := Abs(dv);
+          if ax > 89.4 then Result := Infinity
+          else Result := Cosh(dv);
+        end;
+    16: if IsInfinite(dv) then Result := dv
+        else Result := ArcSinH(dv);
+    17: if dv < 1.0 then Result := NaN
+        else if dv = 1.0 then Result := 0.0
+        else if IsInfinite(dv) then Result := Infinity
+        else Result := ArcCosH(dv);
+    18: if (dv < -1.0) or (dv > 1.0) then Result := NaN
+        else if dv = 1.0 then Result := Infinity
+        else if dv = -1.0 then Result := NegInfinity
+        else Result := ArcTanH(dv);
+    19: begin
+          if dv = 0.0 then Result := v
+          else if IsInfinite(dv) then Result := dv
+          else if dv < 0.0 then Result := -Exp(Ln(-dv) / 3.0)
+          else Result := Exp(Ln(dv) / 3.0);
+        end;
   else
     Result := NaN;
   end;
@@ -717,6 +847,20 @@ begin
   gAtan := nil;
   gSinCos := nil;
   gAtan2 := nil;
+  gTanRow := nil;
+  gExpm1Row := nil;
+  gLog1pRow := nil;
+  gAtanhRow := nil;
+  gAsinhRow := nil;
+  gAcoshRow := nil;
+  gSinhCoshRow := nil;
+  gSinRow := nil;
+  gCosRow := nil;
+  gTanhRow := nil;
+  gAtanRow := nil;
+  gCbrtRow := nil;
+  gExpRow := nil;
+  gLogRow := nil;
   gTrigLane := 4;
   gAtan2Lane := 4;
   gMax := nil;
@@ -894,6 +1038,20 @@ begin
   gTanh             := @AVXMatrixTanhUnAligned;
   gAtan             := @AVXMatrixAtanUnAligned;
   gAtan2            := @AVXVecAtan2;
+  gTanRow           := @AVXMatrixTanRow;
+  gExpm1Row         := @AVXMatrixExpm1Row;
+  gLog1pRow         := @AVXMatrixLog1pRow;
+  gAtanhRow         := @AVXMatrixAtanhRow;
+  gAsinhRow         := @AVXMatrixAsinhRow;
+  gAcoshRow         := @AVXMatrixAcoshRow;
+  gSinhCoshRow      := @AVXMatrixSinhCoshRow;
+  gSinRow           := @AVXMatrixSinRow;
+  gCosRow           := @AVXMatrixCosRow;
+  gTanhRow          := @AVXMatrixTanhRow;
+  gAtanRow          := @AVXMatrixAtanRow;
+  gCbrtRow          := @AVXMatrixCbrtRow;
+  gExpRow           := @AVXMatrixExpScaledRow;
+  gLogRow           := @AVXMatrixLogScaledRow;
   gTrigLane         := 8;
   gAtan2Lane        := 8;
 
@@ -950,8 +1108,42 @@ begin
   gAtan := @FMAMatrixAtanUnAligned;
   gAtan2 := @FMAVecAtan2;
   // gTrigLane / gAtan2Lane stay 8.
+
+  // FMA out-of-place row kernels (used by the *To API and fused exp2/log2/log10)
+  gSinRow  := @FMAMatrixSinRow;
+  gCosRow  := @FMAMatrixCosRow;
+  gExpRow  := @FMAMatrixExpScaledRow;
+  gLogRow  := @FMAMatrixLogScaledRow;
+  gTanhRow := @FMAMatrixTanhRow;
+  gAtanRow := @FMAMatrixAtanRow;
+  gTanRow  := @FMAMatrixTanRow;
+  gAsinhRow := @FMAMatrixAsinhRow;
+  gSinhCoshRow := @FMAMatrixSinhCoshRow;
+  gExpm1Row := @FMAMatrixExpm1Row;
+  gLog1pRow := @FMAMatrixLog1pRow;
 end;
 {$ENDIF}
+
+procedure SelectAVX512;
+begin
+  SelectFMA;
+
+  gSinRow  := @AVX512MatrixSinRow;
+  gCosRow  := @AVX512MatrixCosRow;
+  gExpRow  := @AVX512MatrixExpScaledRow;
+  gLogRow  := @AVX512MatrixLogScaledRow;
+  gTanhRow := @AVX512MatrixTanhRow;
+  gAtanRow := @AVX512MatrixAtanRow;
+  gTanRow  := @AVX512MatrixTanRow;
+  gCbrtRow := @AVX512MatrixCbrtRow;
+  gSinhCoshRow := @AVX512MatrixSinhCoshRow;
+  gAsinhRow := @AVX512MatrixAsinhRow;
+  gExpm1Row := @AVX512MatrixExpm1Row;
+  gLog1pRow := @AVX512MatrixLog1pRow;
+  // expm1/log1p/atanh/acosh fall back to their FMA row kernels, which
+  // accept the 16-lane bulk width (the loop steps by 8).
+  gTrigLane := 16;
+end;
 
 procedure SelectKernels(instrType: TCPUInstrType);
 begin
@@ -961,6 +1153,7 @@ begin
     itSSE: SelectSSE;
     itAVX: SelectAVX;
     itFMA: SelectFMA;
+    itAVX512: SelectAVX512;
   end;
 {$ENDIF}
   curUsedCPUInstrSet := instrType;
@@ -970,7 +1163,8 @@ end;
 
 function GetBestCPUInstrType: TCPUInstrType;
 begin
-  if IsAVXPresent and IsFMAPresent then Result := itFMA
+  if IsAVXPresent and IsFMAPresent and IsAVX512FullPresent then Result := itAVX512
+  else if IsAVXPresent and IsFMAPresent then Result := itFMA
   else if IsAVXPresent then Result := itAVX
   else if IsSSE3Present then Result := itSSE
   else Result := itFPU;
@@ -994,8 +1188,10 @@ begin
     // never select a level the running CPU cannot execute
     lvl := itFPU;
     if IsSSE3Present then lvl := itSSE;
-    if IsAVXPresent and (instrType in [itAVX, itFMA]) then lvl := itAVX;
-    if IsAVXPresent and IsFMAPresent and (instrType = itFMA) then lvl := itFMA;
+    if IsAVXPresent and (instrType in [itAVX, itFMA, itAVX512]) then lvl := itAVX;
+    if IsAVXPresent and IsFMAPresent and (instrType in [itFMA, itAVX512]) then lvl := itFMA;
+    if IsAVXPresent and IsFMAPresent and IsAVX512FullPresent
+      and (instrType = itAVX512) then lvl := itAVX512;
   end;
 
   SelectKernels(lvl);
@@ -1430,16 +1626,85 @@ begin
   MatrixLn(Dest, LineWidth, Width, Height);
 end;
 
+// Scaled out-of-place row helpers: exp(x*Scale) for exp/exp2, and
+// log(x)*Scale for ln/log2/log10. The tail uses the same single-precision
+// rounding order as the old composed paths so tail/kernel results agree.
+procedure ApplyExpScaledRowTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt;
+  Kernel: TUnaryRowScaledKernel; Scale: PSingle);
+var
+  bulk, x, y: NativeInt;
+  pd, ps: PByte;
+  sv, v: Single;
+begin
+  if (Width <= 0) or (Height <= 0) or (Kernel = nil) then exit;
+  if gTrigLane > 0 then bulk := Width - (Width mod gTrigLane) else bulk := 0;
+  sv := Scale^;
+  pd := PByte(Dest);
+  ps := PByte(Src);
+  for y := 0 to Height - 1 do
+  begin
+    if bulk > 0 then
+      Kernel(PSingle(pd), PSingle(ps), bulk, Scale);
+    for x := bulk to Width - 1 do
+    begin
+      v := PSingle(ps + x*sizeof(Single))^ * sv;
+      PSingle(pd + x*sizeof(Single))^ := RefScalarOp(v, 4);
+    end;
+    inc(pd, DestLineWidth);
+    inc(ps, SrcLineWidth);
+  end;
+end;
+
+procedure ApplyLogScaledRowTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt;
+  Kernel: TUnaryRowScaledKernel; Scale: PSingle);
+var
+  bulk, x, y: NativeInt;
+  pd, ps: PByte;
+  sv, v: Single;
+begin
+  if (Width <= 0) or (Height <= 0) or (Kernel = nil) then exit;
+  if gTrigLane > 0 then bulk := Width - (Width mod gTrigLane) else bulk := 0;
+  sv := Scale^;
+  pd := PByte(Dest);
+  ps := PByte(Src);
+  for y := 0 to Height - 1 do
+  begin
+    if bulk > 0 then
+      Kernel(PSingle(pd), PSingle(ps), bulk, Scale);
+    for x := bulk to Width - 1 do
+    begin
+      v := RefScalarOp(PSingle(ps + x*sizeof(Single))^, 5) * sv;
+      PSingle(pd + x*sizeof(Single))^ := v;
+    end;
+    inc(pd, DestLineWidth);
+    inc(ps, SrcLineWidth);
+  end;
+end;
+
 procedure MatrixLog2(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 begin
-  MatrixLn(Dest, LineWidth, Width, Height);
-  MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog2EF);
+  if gLogRow <> nil then
+    ApplyLogScaledRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height,
+      gLogRow, @cTrigLog2EF)
+  else
+  begin
+    MatrixLn(Dest, LineWidth, Width, Height);
+    MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog2EF);
+  end;
 end;
 
 procedure MatrixLog10(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
 begin
-  MatrixLn(Dest, LineWidth, Width, Height);
-  MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog10E);
+  if gLogRow <> nil then
+    ApplyLogScaledRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height,
+      gLogRow, @cTrigLog10E)
+  else
+  begin
+    MatrixLn(Dest, LineWidth, Width, Height);
+    MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLog10E);
+  end;
 end;
 
 procedure MatrixTanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
@@ -1502,6 +1767,958 @@ begin
     pd := PSingle(PByte(pd) + DestLineWidth);
     py := PSingle(PByte(py) + YLineWidth);
     px := PSingle(PByte(px) + XLineWidth);
+  end;
+end;
+
+// ---------------------------------------------------------------------------
+// Additional elementwise transcendentals (composed from the tested primitive
+// SIMD kernels above). Where cancellation near zero matters, a scalar correction
+// pass evaluates the affected elements in Double via RefScalarOp.
+// ---------------------------------------------------------------------------
+
+const
+  QuietFPUMask = [exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
+    exUnderflow, exPrecision];
+
+function AllocScratchMatrix(Width, Height: NativeInt;
+  out ScratchLW: NativeInt; out Base: Pointer): PSingle;
+begin
+  ScratchLW := 0;
+  Base := nil;
+  Result := nil;
+  if (Width <= 0) or (Height <= 0) then exit;
+  Result := MtxMallocAlign(Width, Height, ScratchLW, Base);
+end;
+
+function SimdComposeReady: Boolean; inline;
+begin
+  Result := (gMatrixCopy <> nil) and (gAdd <> nil) and (gSub <> nil) and
+    (gElemMult <> nil) and (gElemDiv <> nil) and (gElemAdd <> nil) and
+    (gScaleAndAdd <> nil) and (gSqrt <> nil) and (gAbs <> nil) and
+    (gSin <> nil) and (gCos <> nil) and (gExp <> nil) and (gLog <> nil) and
+    (gAtan <> nil) and (gAtan2 <> nil);
+end;
+
+procedure FixSmallScalar(Dest: PSingle; LineWidth: NativeInt;
+  Width, Height: NativeInt; Orig: PSingle; OrigLW: NativeInt; Op: Byte);
+var
+  x, y, idD, idO: NativeInt;
+  v: Single;
+begin
+  for y := 0 to Height - 1 do
+  begin
+    idD := (y * LineWidth) div sizeof(Single);
+    idO := (y * OrigLW) div sizeof(Single);
+    for x := 0 to Width - 1 do
+    begin
+      v := Orig[idO + x];
+      if Abs(Double(v)) < 0.5 then
+        Dest[idD + x] := RefScalarOp(v, Op);
+    end;
+  end;
+end;
+
+procedure MatrixExp2Composed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var OldMask: TFPUExceptionMask;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 8);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigLn2);
+    MatrixExp(Dest, LineWidth, Width, Height);
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixExpm1Composed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 9);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 9);
+      exit;
+    end;
+    try
+      MatrixCopy(Tmp, TmpLW, Dest, LineWidth, Width, Height);
+      MatrixExp(Dest, LineWidth, Width, Height);
+      MatrixElemAdd(Dest, LineWidth, Width, Height, -1.0);
+      FixSmallScalar(Dest, LineWidth, Width, Height, Tmp, TmpLW, 9);
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixLog1pComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 10);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 10);
+      exit;
+    end;
+    try
+      MatrixCopy(Tmp, TmpLW, Dest, LineWidth, Width, Height);
+      MatrixElemAdd(Dest, LineWidth, Width, Height, 1.0);
+      MatrixLog(Dest, LineWidth, Width, Height);
+      FixSmallScalar(Dest, LineWidth, Width, Height, Tmp, TmpLW, 10);
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixTanComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 11);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 11);
+      exit;
+    end;
+    try
+      MatrixCopy(Tmp, TmpLW, Dest, LineWidth, Width, Height);
+      MatrixSin(Dest, LineWidth, Width, Height);
+      MatrixCos(Tmp, TmpLW, Width, Height);
+      MatrixElemDiv(Dest, LineWidth, Dest, Tmp, Width, Height,
+        LineWidth, TmpLW);
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixAsinComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 12);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 12);
+      exit;
+    end;
+    try
+      MatrixElemMult(Tmp, TmpLW, Dest, Dest, Width, Height,
+        LineWidth, LineWidth);
+      MatrixScaleAndAdd(Tmp, TmpLW, Width, Height, 1.0, -1.0);
+      MatrixSQRT(Tmp, TmpLW, Width, Height);
+      MatrixAtan2(Dest, LineWidth, Dest, LineWidth, Tmp, TmpLW,
+        Width, Height);
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixAcosComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 13);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 13);
+      exit;
+    end;
+    try
+      MatrixCopy(Tmp, TmpLW, Dest, LineWidth, Width, Height);
+      MatrixElemMult(Dest, LineWidth, Dest, Dest, Width, Height,
+        LineWidth, LineWidth);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 1.0, -1.0);
+      MatrixSQRT(Dest, LineWidth, Width, Height);
+      MatrixAtan2(Dest, LineWidth, Dest, LineWidth, Tmp, TmpLW,
+        Width, Height);
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixSinhComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Orig, NegExp: PSingle;
+  OrigLW, NegLW: NativeInt;
+  BaseOrig, BaseNeg: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 14);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  BaseOrig := nil;
+  BaseNeg := nil;
+  try
+    Orig := AllocScratchMatrix(Width, Height, OrigLW, BaseOrig);
+    if Orig = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 14);
+      exit;
+    end;
+    NegExp := AllocScratchMatrix(Width, Height, NegLW, BaseNeg);
+    if NegExp = nil then
+    begin
+      FreeMem(BaseOrig);
+      RefUnary(Dest, LineWidth, Width, Height, 14);
+      exit;
+    end;
+    try
+      MatrixCopy(Orig, OrigLW, Dest, LineWidth, Width, Height);
+      MatrixCopy(NegExp, NegLW, Dest, LineWidth, Width, Height);
+      MatrixScaleAndAdd(NegExp, NegLW, Width, Height, 0.0, -1.0);
+      MatrixExp(NegExp, NegLW, Width, Height);
+      MatrixExp(Dest, LineWidth, Width, Height);
+      MatrixSub(Dest, LineWidth, Dest, NegExp, Width, Height,
+        LineWidth, NegLW);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, 0.5);
+      FixSmallScalar(Dest, LineWidth, Width, Height, Orig, OrigLW, 14);
+    finally
+      if BaseNeg <> nil then FreeMem(BaseNeg);
+      if BaseOrig <> nil then FreeMem(BaseOrig);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixCoshComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Orig, NegExp: PSingle;
+  OrigLW, NegLW: NativeInt;
+  BaseOrig, BaseNeg: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 15);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  BaseOrig := nil;
+  BaseNeg := nil;
+  try
+    Orig := AllocScratchMatrix(Width, Height, OrigLW, BaseOrig);
+    if Orig = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 15);
+      exit;
+    end;
+    NegExp := AllocScratchMatrix(Width, Height, NegLW, BaseNeg);
+    if NegExp = nil then
+    begin
+      FreeMem(BaseOrig);
+      RefUnary(Dest, LineWidth, Width, Height, 15);
+      exit;
+    end;
+    try
+      MatrixCopy(Orig, OrigLW, Dest, LineWidth, Width, Height);
+      MatrixCopy(NegExp, NegLW, Dest, LineWidth, Width, Height);
+      MatrixScaleAndAdd(NegExp, NegLW, Width, Height, 0.0, -1.0);
+      MatrixExp(NegExp, NegLW, Width, Height);
+      MatrixExp(Dest, LineWidth, Width, Height);
+      MatrixAdd(Dest, LineWidth, Dest, NegExp, Width, Height,
+        LineWidth, NegLW);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, 0.5);
+      FixSmallScalar(Dest, LineWidth, Width, Height, Orig, OrigLW, 15);
+    finally
+      if BaseNeg <> nil then FreeMem(BaseNeg);
+      if BaseOrig <> nil then FreeMem(BaseOrig);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixAsinhComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Orig, AbsX: PSingle;
+  OrigLW, AbsLW: NativeInt;
+  BaseOrig, BaseAbs: Pointer;
+  x, y, idD, idO: NativeInt;
+  v: Single;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 16);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  BaseOrig := nil;
+  BaseAbs := nil;
+  try
+    Orig := AllocScratchMatrix(Width, Height, OrigLW, BaseOrig);
+    if Orig = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 16);
+      exit;
+    end;
+    AbsX := AllocScratchMatrix(Width, Height, AbsLW, BaseAbs);
+    if AbsX = nil then
+    begin
+      FreeMem(BaseOrig);
+      RefUnary(Dest, LineWidth, Width, Height, 16);
+      exit;
+    end;
+    try
+      MatrixCopy(Orig, OrigLW, Dest, LineWidth, Width, Height);
+      MatrixCopy(AbsX, AbsLW, Dest, LineWidth, Width, Height);
+      MatrixAbs(AbsX, AbsLW, Width, Height);
+      MatrixElemMult(Dest, LineWidth, Dest, Dest, Width, Height,
+        LineWidth, LineWidth);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 1.0, 1.0);
+      MatrixSQRT(Dest, LineWidth, Width, Height);
+      MatrixAdd(Dest, LineWidth, Dest, AbsX, Width, Height,
+        LineWidth, AbsLW);
+      MatrixLog(Dest, LineWidth, Width, Height);
+      for y := 0 to Height - 1 do
+      begin
+        idD := (y * LineWidth) div sizeof(Single);
+        idO := (y * OrigLW) div sizeof(Single);
+        for x := 0 to Width - 1 do
+        begin
+          v := Orig[idO + x];
+          if (Abs(Double(v)) < 0.5) or (Abs(Double(v)) > 1.0e18) then
+            Dest[idD + x] := RefScalarOp(v, 16)
+          else if (PLongWord(@v)^ and $80000000) <> 0 then
+            Dest[idD + x] := -Dest[idD + x];
+        end;
+      end;
+    finally
+      if BaseAbs <> nil then FreeMem(BaseAbs);
+      if BaseOrig <> nil then FreeMem(BaseOrig);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixAcoshComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Tmp: PSingle;
+  TmpLW: NativeInt;
+  Base: Pointer;
+  x, y, idD, idT: NativeInt;
+  v: Single;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 17);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Tmp := AllocScratchMatrix(Width, Height, TmpLW, Base);
+    if Tmp = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 17);
+      exit;
+    end;
+    try
+      MatrixCopy(Tmp, TmpLW, Dest, LineWidth, Width, Height);
+      MatrixElemAdd(Tmp, TmpLW, Width, Height, -1.0);   // t = x - 1
+      MatrixElemAdd(Dest, LineWidth, Width, Height, 1.0); // x + 1 = t + 2
+      MatrixElemMult(Dest, LineWidth, Dest, Tmp, Width, Height,
+        LineWidth, TmpLW);                                  // x^2 - 1
+      MatrixSQRT(Dest, LineWidth, Width, Height);
+      MatrixAdd(Dest, LineWidth, Dest, Tmp, Width, Height,
+        LineWidth, TmpLW);                                  // t + sqrt(t(t+2))
+      MatrixLog1pComposed(Dest, LineWidth, Width, Height);
+      for y := 0 to Height - 1 do
+      begin
+        idD := (y * LineWidth) div sizeof(Single);
+        idT := (y * TmpLW) div sizeof(Single);
+        for x := 0 to Width - 1 do
+        begin
+          v := Tmp[idT + x];
+          // for huge x, x - 1 rounds back to x; the SIMD x^2 overflows, so
+          // use the scalar reference (log(2x)) for that region.
+          if Abs(Double(v)) > 1.0e18 then
+            Dest[idD + x] := RefScalarOp(v, 17);
+        end;
+      end;
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixAtanhComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Orig, NegX: PSingle;
+  OrigLW, NegLW: NativeInt;
+  BaseOrig, BaseNeg: Pointer;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 18);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  BaseOrig := nil;
+  BaseNeg := nil;
+  try
+    Orig := AllocScratchMatrix(Width, Height, OrigLW, BaseOrig);
+    if Orig = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 18);
+      exit;
+    end;
+    NegX := AllocScratchMatrix(Width, Height, NegLW, BaseNeg);
+    if NegX = nil then
+    begin
+      FreeMem(BaseOrig);
+      RefUnary(Dest, LineWidth, Width, Height, 18);
+      exit;
+    end;
+    try
+      MatrixCopy(Orig, OrigLW, Dest, LineWidth, Width, Height);
+      MatrixCopy(NegX, NegLW, Dest, LineWidth, Width, Height);
+      MatrixScaleAndAdd(NegX, NegLW, Width, Height, 0.0, -1.0);
+      MatrixLog1pComposed(Dest, LineWidth, Width, Height);
+      MatrixLog1pComposed(NegX, NegLW, Width, Height);
+      MatrixSub(Dest, LineWidth, Dest, NegX, Width, Height,
+        LineWidth, NegLW);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, 0.5);
+      FixSmallScalar(Dest, LineWidth, Width, Height, Orig, OrigLW, 18);
+    finally
+      if BaseNeg <> nil then FreeMem(BaseNeg);
+      if BaseOrig <> nil then FreeMem(BaseOrig);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+procedure MatrixCbrtComposed(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+var
+  OldMask: TFPUExceptionMask;
+  Orig: PSingle;
+  OrigLW: NativeInt;
+  Base: Pointer;
+  x, y, idD, idO: NativeInt;
+  v: Single;
+  Bits: LongWord;
+begin
+  if (Width <= 0) or (Height <= 0) then exit;
+  if not SimdComposeReady then
+  begin
+    RefUnary(Dest, LineWidth, Width, Height, 19);
+    exit;
+  end;
+  OldMask := SetExceptionMask(QuietFPUMask);
+  try
+    Orig := AllocScratchMatrix(Width, Height, OrigLW, Base);
+    if Orig = nil then
+    begin
+      RefUnary(Dest, LineWidth, Width, Height, 19);
+      exit;
+    end;
+    try
+      MatrixCopy(Orig, OrigLW, Dest, LineWidth, Width, Height);
+      MatrixAbs(Dest, LineWidth, Width, Height);
+      MatrixLog(Dest, LineWidth, Width, Height);
+      MatrixScaleAndAdd(Dest, LineWidth, Width, Height, 0.0, cTrigThird);
+      MatrixExp(Dest, LineWidth, Width, Height);
+      for y := 0 to Height - 1 do
+      begin
+        idD := (y * LineWidth) div sizeof(Single);
+        idO := (y * OrigLW) div sizeof(Single);
+        for x := 0 to Width - 1 do
+        begin
+          v := Orig[idO + x];
+          Bits := PLongWord(@v)^;
+          if (Bits and $7FFFFFFF) = 0 then
+            Dest[idD + x] := v
+          else if (Bits and $80000000) <> 0 then
+            Dest[idD + x] := -Dest[idD + x];
+        end;
+      end;
+    finally
+      FreeMem(Base);
+    end;
+  finally
+    SetExceptionMask(OldMask);
+  end;
+end;
+
+// Out-of-place unary application. The row kernel consumes whole 8-lane blocks
+// and the 0..7 column tail is evaluated with the scalar reference so Src and
+// Dest may have different line widths and may alias exactly.
+procedure ApplyUnaryRowTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt;
+  Kernel: TUnaryRowKernel; Op: Byte);
+var
+  bulk, x, y: NativeInt;
+  pd, ps: PByte;
+begin
+  if (Width <= 0) or (Height <= 0) or (Kernel = nil) then exit;
+  if gTrigLane > 0 then bulk := Width - (Width mod gTrigLane) else bulk := 0;
+  pd := PByte(Dest);
+  ps := PByte(Src);
+  for y := 0 to Height - 1 do
+  begin
+    if bulk > 0 then
+      Kernel(PSingle(pd), PSingle(ps), bulk);
+    for x := bulk to Width - 1 do
+      PSingle(pd + x*sizeof(Single))^ :=
+        RefScalarOp(PSingle(ps + x*sizeof(Single))^, Op);
+    inc(pd, DestLineWidth);
+    inc(ps, SrcLineWidth);
+  end;
+end;
+
+procedure ApplySinhCoshRowTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt;
+  Kernel: TSinhCoshRowKernel; Op: Byte; WideCosh: Boolean);
+var
+  bulk, x, y: NativeInt;
+  pd, ps: PByte;
+begin
+  if (Width <= 0) or (Height <= 0) or (Kernel = nil) then exit;
+  if gTrigLane > 0 then bulk := Width - (Width mod gTrigLane) else bulk := 0;
+  pd := PByte(Dest);
+  ps := PByte(Src);
+  for y := 0 to Height - 1 do
+  begin
+    if bulk > 0 then
+    begin
+      if WideCosh then
+        Kernel(nil, PSingle(pd), PSingle(ps), bulk)
+      else
+        Kernel(PSingle(pd), nil, PSingle(ps), bulk);
+    end;
+    for x := bulk to Width - 1 do
+      PSingle(pd + x*sizeof(Single))^ :=
+        RefScalarOp(PSingle(ps + x*sizeof(Single))^, Op);
+    inc(pd, DestLineWidth);
+    inc(ps, SrcLineWidth);
+  end;
+end;
+
+procedure MatrixExp2(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gExpRow <> nil then
+    ApplyExpScaledRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height,
+      gExpRow, @cTrigLn2)
+  else
+    MatrixExp2Composed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixExpm1(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gExpm1Row <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gExpm1Row, 9)
+  else
+    MatrixExpm1Composed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixLog1p(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gLog1pRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gLog1pRow, 10)
+  else
+    MatrixLog1pComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixTan(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gTanRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gTanRow, 11)
+  else
+    MatrixTanComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixAsin(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixAsinComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixAcos(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixAcosComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixSinh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gSinhCoshRow <> nil then
+    ApplySinhCoshRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height,
+      gSinhCoshRow, 14, False)
+  else
+    MatrixSinhComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixCosh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gSinhCoshRow <> nil then
+    ApplySinhCoshRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height,
+      gSinhCoshRow, 15, True)
+  else
+    MatrixCoshComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixAsinh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAsinhRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gAsinhRow, 16)
+  else
+    MatrixAsinhComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixAcosh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAcoshRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gAcoshRow, 17)
+  else
+    MatrixAcoshComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixAtanh(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAtanhRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gAtanhRow, 18)
+  else
+    MatrixAtanhComposed(Dest, LineWidth, Width, Height);
+end;
+
+procedure MatrixCbrt(Dest: PSingle; LineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gCbrtRow <> nil then
+    ApplyUnaryRowTo(Dest, LineWidth, Dest, LineWidth, Width, Height, gCbrtRow, 19)
+  else
+    MatrixCbrtComposed(Dest, LineWidth, Width, Height);
+end;
+
+// Out-of-place API
+
+procedure MatrixSinTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gSinRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gSinRow, 2)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixSin(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixCosTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gCosRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gCosRow, 3)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixCos(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixExpTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gExpRow <> nil then
+    ApplyExpScaledRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gExpRow, @cTrigOne)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixExp(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixLnTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gLogRow <> nil then
+    ApplyLogScaledRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gLogRow, @cTrigOne)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixLn(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixLogTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixLnTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+end;
+
+procedure MatrixLog2To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gLogRow <> nil then
+    ApplyLogScaledRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gLogRow, @cTrigLog2EF)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixLog2(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixLog10To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gLogRow <> nil then
+    ApplyLogScaledRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gLogRow, @cTrigLog10E)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixLog10(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixTanhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gTanhRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gTanhRow, 6)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixTanh(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixAtanTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAtanRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gAtanRow, 7)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixAtan(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixExp2To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gExpRow <> nil then
+    ApplyExpScaledRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gExpRow, @cTrigLn2)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixExp2Composed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixExpm1To(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gExpm1Row <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gExpm1Row, 9)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixExpm1Composed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixLog1pTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gLog1pRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gLog1pRow, 10)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixLog1pComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixTanTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gTanRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gTanRow, 11)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixTanComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixAsinTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+  MatrixAsin(Dest, DestLineWidth, Width, Height);
+end;
+
+procedure MatrixAcosTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+  MatrixAcos(Dest, DestLineWidth, Width, Height);
+end;
+
+procedure MatrixSinhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gSinhCoshRow <> nil then
+    ApplySinhCoshRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gSinhCoshRow, 14, False)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixSinhComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixCoshTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gSinhCoshRow <> nil then
+    ApplySinhCoshRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height,
+      gSinhCoshRow, 15, True)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixCoshComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixAsinhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAsinhRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gAsinhRow, 16)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixAsinhComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixAcoshTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAcoshRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gAcoshRow, 17)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixAcoshComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixAtanhTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gAtanhRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gAtanhRow, 18)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixAtanhComposed(Dest, DestLineWidth, Width, Height);
+  end;
+end;
+
+procedure MatrixCbrtTo(Dest: PSingle; const DestLineWidth: NativeInt;
+  Src: PSingle; const SrcLineWidth: NativeInt; Width, Height: NativeInt);
+begin
+  if gCbrtRow <> nil then
+    ApplyUnaryRowTo(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height, gCbrtRow, 19)
+  else
+  begin
+    MatrixCopy(Dest, DestLineWidth, Src, SrcLineWidth, Width, Height);
+    MatrixCbrtComposed(Dest, DestLineWidth, Width, Height);
   end;
 end;
 

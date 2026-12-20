@@ -61,8 +61,8 @@ uses
   SysUtils, Math, MatrixConstSingle;
 
 var
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cLevelNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cLevelNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
 
 procedure MakeBuffer(out B: TBuffer; width, height, padBytes: NativeInt);
 begin
@@ -180,6 +180,8 @@ begin
     AssertEquals('itAVX reported back', Ord(itAVX), Ord(GetCurCPUInstrType));
   if SelectLevel(itFMA) then
     AssertEquals('itFMA reported back', Ord(itFMA), Ord(GetCurCPUInstrType));
+  if SelectLevel(itAVX512) then
+    AssertEquals('itAVX512 reported back', Ord(itAVX512), Ord(GetCurCPUInstrType));
 
   { the best level of this machine must be executable, so asking for it is
     never clamped down to something else }
@@ -188,11 +190,11 @@ begin
                Ord(GetBestCPUInstrType), Ord(GetCurCPUInstrType));
 
   { a request for a level the CPU cannot run must be clamped, never honoured }
-  if GetBestCPUInstrType <> itFMA then
+  if GetBestCPUInstrType <> itAVX512 then
   begin
-    InitMathFunctions(itFMA, False);
-    AssertTrue('itFMA request clamped to an executable level',
-               GetCurCPUInstrType <> itFMA);
+    InitMathFunctions(itAVX512, False);
+    AssertTrue('itAVX512 request clamped to an executable level',
+               GetCurCPUInstrType <> itAVX512);
   end;
 
   SelectLevel(itFPU);
@@ -207,8 +209,8 @@ var
   lvl : TCPUInstrType;
   li : Integer;
 const
-  cLevels: array[0..2] of TCPUInstrType = (itSSE, itAVX, itFMA);
-  cNames: array[0..2] of string = ('itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..3] of TCPUInstrType = (itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..3] of string = ('itSSE', 'itAVX', 'itFMA', 'itAVX512');
 begin
   { Tripwire for the packaging bug fixed in this release: x64 was undefined in
     MatrixASMDispatchSingle, so the kernel tables compiled out and every level
@@ -252,8 +254,8 @@ begin
 end;
 procedure TvsmathDispatchTests.TestMeanRandomShapes;
 const
-  cLevels: array[0..3] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA);
-  cNames: array[0..3] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA');
+  cLevels: array[0..4] of TCPUInstrType = (itFPU, itSSE, itAVX, itFMA, itAVX512);
+  cNames: array[0..4] of string = ('itFPU', 'itSSE', 'itAVX', 'itFMA', 'itAVX512');
   cTrials = 200;
 var
   src, dst, ref: PSingle;
